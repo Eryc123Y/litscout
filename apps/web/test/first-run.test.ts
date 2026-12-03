@@ -47,6 +47,7 @@ beforeAll(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   localStorage.clear();
 });
@@ -162,6 +163,9 @@ it("says when copying failed, without hiding the commands", async () => {
 });
 
 it("is gone once any day has papers, and never on the public feed", async () => {
+  // "Today" is the fixture's day, whatever the clock says.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(`${day}T12:00:00Z`));
   serve([{ day: "2026-11-24", status: "final", total: 12 }]);
   mount();
   expect(await screen.findByText("No papers yet today.")).toBeTruthy();
