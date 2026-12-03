@@ -116,16 +116,30 @@ const pendingStatuses = new Set([
   "needs-digest",
 ]);
 
+const clientStoppedReasons = new Set([
+  "cannot start",
+  "authentication",
+  "quota exhausted",
+  "region unavailable",
+  "input too large",
+]);
 /**
- * Why summaries are still pending, from the chunk failures the run reported:
- * a client that timed out or exited first (the likelier cause to look at),
- * then answers that came back incomplete, invalid or quarantined.
+ * Why summaries are pending or failed, from the stop reason or chunk failures:
+ * a client that could not run, timed out or exited first (the likelier cause
+ * to look at), then answers that came back incomplete, invalid or quarantined.
  */
 function pendingReason(
   step: LedgerStep,
   data: Record<string, unknown>,
 ): { error?: StepError } {
-  if (step !== "summaries" || !Array.isArray(data.failures)) return {};
+  if (step !== "summaries") return {};
+  if (
+    typeof data.stopped === "string" &&
+    (clientStoppedReasons.has(data.stopped) ||
+      /^No usable agent client\b/i.test(data.stopped))
+  )
+    return { error: "client-unavailable" };
+  if (!Array.isArray(data.failures)) return {};
   const failures = data.failures.filter(
     (failure): failure is string => typeof failure === "string",
   );
@@ -167,7 +181,11 @@ export function stepOutcome(
   if (status === "invalid-records")
     return { status: "failed", error: "invalid-output" };
   if (result.failed || status === "error" || status === "budget-unread")
-    return { status: "failed", error: "operation-failed" };
+    return {
+      status: "failed",
+      ...agent,
+      error: pendingReason(step, data).error ?? "operation-failed",
+    };
   // The fetch's status is the day's state (`pending` while its listing is
   // due), not the step's: the fetch itself did its work.
   if (

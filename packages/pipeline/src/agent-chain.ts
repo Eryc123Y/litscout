@@ -37,6 +37,14 @@ export function fallbackReason(text: string) {
     )
   )
     return "input too large";
+  // Model APIs reject requests from unsupported regions even when preflight
+  // passes (2026-12-01: agy exited 3 on all 37 summary chunks without switching).
+  if (
+    /location is not supported|unsupported_country_region_territory|not available in your (?:country|region|location)/i.test(
+      text,
+    )
+  )
+    return "region unavailable";
   return null;
 }
 export type AgentAnswer = {

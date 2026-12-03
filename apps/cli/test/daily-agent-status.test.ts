@@ -104,7 +104,12 @@ it("retries invalid summary JSON once and reports failure if nothing can be uplo
   expect(h.api.write).toHaveBeenCalledExactlyOnceWith(
     "/ingest/legacy",
     expect.objectContaining({
-      runs: [expect.objectContaining({ status: "error" })],
+      runs: [
+        expect.objectContaining({
+          status: "error",
+          error: "chunk 0: 0 of 1 complete after a retry",
+        }),
+      ],
     }),
     50,
   );
@@ -130,6 +135,18 @@ it("tries eligible fallback clients in order and reports an error if every clien
   expect(h.api.write.mock.calls.map(([route]) => route)).toEqual([
     "/ingest/legacy",
   ]);
+  expect(h.api.write).toHaveBeenCalledWith(
+    "/ingest/legacy",
+    expect.objectContaining({
+      runs: [
+        expect.objectContaining({
+          status: "error",
+          error: "authentication",
+        }),
+      ],
+    }),
+    50,
+  );
 });
 
 it("summarises a day without an arXiv listing only when that day is named", async () => {

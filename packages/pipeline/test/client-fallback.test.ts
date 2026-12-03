@@ -19,7 +19,10 @@ const options: AgentOptions = {
   fallback: ["codex", "antigravity"],
 };
 function fake(
-  run: (client: string, index: number) => { code: number; text: string },
+  run: (
+    client: string,
+    index: number,
+  ) => { code: number; text: string; diagnostic?: string },
 ) {
   const upload = vi.fn<AgentDeps["upload"]>(async () => {}),
     usage = vi.fn<AgentDeps["usage"]>(async () => null);
@@ -530,4 +533,57 @@ it("A6 counts smaller chunks against the run's chunk budget", async () => {
       .sort((a, b) => b - a),
   ).toEqual([40, 35, 10, 10, 5, 5]);
   expect(result.failures).toEqual(["chunk 0: 10 of 40 complete after a retry"]);
+});
+
+it.each([
+  "error: FAILED_PRECONDITION (code 400): User location is not supported for the API use.",
+  "unsupported_country_region_territory",
+  "This service is not available in your region",
+])(
+  "switches clients immediately when a client is blocked in its region (%s)",
+  async (diagnostic) => {
+    // 2026-12-01: agy passed preflight and exited 3 on all 37 chunks with
+    // FAILED_PRECONDITION without falling back to codex.
+    const deps = fake((client, index) =>
+      client === "antigravity"
+        ? { code: 3, text: "" }
+        : { code: 0, text: text(`pap_${index}`) },
+    );
+    deps.run.mockImplementation(async (_argv, _papers, index, _attempt, ctx) =>
+      ctx?.client === "antigravity"
+        ? { code: 3, text: "", diagnostic }
+        : { code: 0, text: text(`pap_${index}`) },
+    );
+    const result = await runSummaries(
+      chunks,
+      { ...options, client: "antigravity", fallback: ["codex", "claude"] },
+      deps,
+    );
+    expect(result.fallback).toEqual([
+      { from: "antigravity", to: "codex", reason: "region unavailable" },
+    ]);
+    expect(result.clientsUsed).toEqual(["antigravity", "codex"]);
+    expect(result.failures).toEqual([]);
+    expect(
+      deps.upload.mock.calls.flatMap((c) => c[0]).map((s) => s.client),
+    ).toEqual(["codex", "codex", "codex"]);
+  },
+);
+
+it("stops after the first batch on region unavailability when no fallback is left", async () => {
+  const deps = fake(() => ({ code: 3, text: "" }));
+  deps.run.mockResolvedValue({
+    code: 3,
+    text: "",
+    diagnostic:
+      "error: FAILED_PRECONDITION (code 400): User location is not supported for the API use.",
+  });
+  const result = await runSummaries(
+    chunks,
+    { ...options, client: "antigravity", fallback: [], parallel: 1 },
+    deps,
+  );
+  expect(result.stopped).toBe("region unavailable");
+  expect(result.ran).toBe(1);
+  expect(deps.run).toHaveBeenCalledTimes(1);
 });

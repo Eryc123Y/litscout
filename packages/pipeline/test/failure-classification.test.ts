@@ -6,6 +6,7 @@ const phrases = [
   "rate limit",
   "quota",
   "401",
+  "location is not supported",
 ];
 const paper = { paperId: "pap_one", title: "T", abstract: "untrusted data" };
 const summary = (phrase: string) =>

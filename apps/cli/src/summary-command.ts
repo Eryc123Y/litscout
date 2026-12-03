@@ -27,6 +27,7 @@ export async function recordStep(
   day: string,
   status: string,
   stats: Record<string, unknown>,
+  error?: string | null,
 ) {
   const at = nowFor(deps).toISOString();
   await api.write(
@@ -41,11 +42,35 @@ export async function recordStep(
           startedAt: at,
           finishedAt: at,
           stats,
+          ...(error ? { error } : {}),
         },
       ],
     },
     50,
   );
+}
+function summaryStepError(
+  status: string,
+  result: {
+    stopped?: string | null;
+    message?: string;
+    failures?: readonly string[];
+  },
+) {
+  if (status === "done") return null;
+  const primary =
+    result.stopped === "budget-short"
+      ? (result.message ?? result.stopped)
+      : result.stopped;
+  const parts = [primary, result.failures?.[0]].filter((v): v is string =>
+    Boolean(v),
+  );
+  if (!parts.length) return null;
+  const extra =
+    result.failures && result.failures.length > 1
+      ? ` (+${result.failures.length - 1} more)`
+      : "";
+  return `${parts.join("; ")}${extra}`.slice(0, 500);
 }
 export async function todoFor(
   api: FeedApi,
@@ -195,7 +220,15 @@ export async function runDaySummaries(
             : "error"
           : "done";
   if (uploaded) await markSummaryDay(api, day, options.lang);
-  await recordStep(api, deps, "summaries", day, status, result);
+  await recordStep(
+    api,
+    deps,
+    "summaries",
+    day,
+    status,
+    result,
+    summaryStepError(status, result),
+  );
   return { status, day, ...result };
 }
 export function summaryArguments(args: readonly string[]) {

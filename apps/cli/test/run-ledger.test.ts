@@ -210,6 +210,62 @@ it("says why summaries are still pending", () => {
   ).toEqual({ status: "pending" });
 });
 
+it("keeps client and failure cause when summaries fail completely", () => {
+  // 2026-12-01: all chunks exited 3 on antigravity; Health showed
+  // operation-failed with no client instead of client-unavailable.
+  expect(
+    stepOutcome("summaries", {
+      failed: true,
+      data: {
+        status: "error",
+        clientsUsed: ["antigravity"],
+        fallback: [],
+        failures: [
+          "chunk 0: client exited 3: error: FAILED_PRECONDITION (code 400): User location is not supported for the API use.",
+        ],
+      },
+    }),
+  ).toEqual({
+    status: "failed",
+    client: "antigravity",
+    error: "client-unavailable",
+  });
+  expect(
+    stepOutcome("summaries", {
+      failed: true,
+      data: {
+        status: "error",
+        clientsUsed: ["antigravity"],
+        fallback: [],
+        stopped: "region unavailable",
+        failures: [],
+      },
+    }),
+  ).toEqual({
+    status: "failed",
+    client: "antigravity",
+    error: "client-unavailable",
+  });
+  expect(
+    stepOutcome("summaries", {
+      failed: true,
+      data: {
+        status: "error",
+        clientsUsed: ["claude"],
+        fallback: [
+          { from: "claude", to: "codex", reason: "incomplete output" },
+        ],
+        failures: ["chunk 0: 0 of 1 complete after a retry"],
+      },
+    }),
+  ).toEqual({
+    status: "failed",
+    client: "claude",
+    fallback: true,
+    error: "invalid-output",
+  });
+});
+
 it("builds a valid report from the steps recorded since daily start", async () => {
   const dir = await stateDir();
   const deps = { dir, flow: { now: at("2026-11-19T02:20:00.000Z") } };
