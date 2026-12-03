@@ -3,6 +3,10 @@ packages:
   - packages/*
 overrides:
   undici: 7.30.1
+  # cross-spawn <7.1.0 (critical, GHSA for Windows batch files) via agents > @modelcontextprotocol/*.
+  cross-spawn: 7.1.2
+  # ws <8.23.0 (high, pong DoS): miniflare pins 8.21.0 exactly.
+  ws: 8.23.1
 allowBuilds:
   better-sqlite3: true
   esbuild: true
