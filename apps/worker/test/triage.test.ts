@@ -370,6 +370,12 @@ it("sorts tiered triage_plan, falls back deterministically when empty, and recor
         items: [
           {
             paperId: "pap_t4",
+            tier: "tier3",
+            isExploration: false,
+            rationale: "Duplicate lower.",
+          },
+          {
+            paperId: "pap_t4",
             tier: "tier1",
             isExploration: false,
             rationale: "Top match for stereo.",
@@ -379,6 +385,12 @@ it("sorts tiered triage_plan, falls back deterministically when empty, and recor
             tier: "tier2",
             isExploration: true,
             rationale: "Explore slot.",
+          },
+          {
+            paperId: "pap_t2",
+            tier: "tier3",
+            isExploration: false,
+            rationale: "Incremental.",
           },
         ],
       }),
@@ -415,7 +427,9 @@ it("sorts tiered triage_plan, falls back deterministically when empty, and recor
     rationale: "Explore slot.",
   });
   expect(tieredBody.data.items[2]?.tier).toBe("tier3");
-  expect(tieredBody.data.items[2]?.rationale).toBe(null);
+  expect(tieredBody.data.items[2]?.rationale).toBe("Incremental.");
+  expect(tieredBody.data.items[3]?.tier).toBe("tier3");
+  expect(tieredBody.data.items[3]?.rationale).toBe(null);
 
   // 3. MCP get_day(queue=true) keeps backward compatibility + adds tiered metadata
   const call = tools();
