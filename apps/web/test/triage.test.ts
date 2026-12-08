@@ -251,9 +251,9 @@ it("says what the queue holds and walks it one decision at a time", async () => 
   );
   await waitFor(() =>
     expect(decisions(calls)).toEqual([
-      { paperId: "pap_c", kind: "skip", source: "feed" },
-      { paperId: "pap_a", source: "feed", status: "to_read" },
-      { paperId: "pap_b", source: "feed", status: "saved" },
+      { paperId: "pap_c", kind: "skip", source: "triage" },
+      { paperId: "pap_a", source: "triage", status: "to_read" },
+      { paperId: "pap_b", source: "triage", status: "saved" },
     ]),
   );
   expect(
@@ -273,8 +273,8 @@ it("takes the last decision back and shows its paper again", async () => {
   await screen.findByText("Triage · 1 of 3");
   await waitFor(() =>
     expect(decisions(calls)).toEqual([
-      { paperId: "pap_c", kind: "skip", source: "feed" },
-      { paperId: "pap_c", kind: "unskip", source: "feed" },
+      { paperId: "pap_c", kind: "skip", source: "triage" },
+      { paperId: "pap_c", kind: "unskip", source: "triage" },
     ]),
   );
 });
@@ -314,4 +314,277 @@ it("keeps a short day's rows with their summaries", async () => {
   expect(
     within(list).getAllByRole("button")[0]!.getAttribute("data-density"),
   ).toBe(null);
+});
+
+it("walks Tier 1 -> Expand Tier 2 Explore -> Collapsed Tier 3 rescue, sends reason chips, and decouples Feed marks from triage", async () => {
+  const tieredQueue = [
+    {
+      ...queue[0]!,
+      tier: "tier1",
+      isExploration: false,
+      rationale: "Core stereo match.",
+    },
+    {
+      ...queue[1]!,
+      tier: "tier2",
+      isExploration: true,
+      rationale: "Cross-domain neural rendering exploration.",
+    },
+    {
+      ...queue[2]!,
+      tier: "tier3",
+      isExploration: false,
+      rationale: "Incremental engineering tweak.",
+    },
+  ];
+  const calls: { path: string; method: string; body?: unknown }[] = [];
+  const kept = new Map<string, string>();
+  const skipped = new Set<string>();
+  vi.stubGlobal("matchMedia", () => ({
+    matches: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      const parsed = new URL(url, "https://local");
+      const path = parsed.pathname.replace("/api/v1", "");
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ path: path + parsed.search, method, body });
+      // Return empty triage for Feed marks decoupling test? No: return tieredQueue for triage,
+      // and ALSO verify digest picks/radar drive PaperList marks even if triage were truncated.
+      if (path.endsWith("/triage"))
+        return json({
+          day,
+          items: tieredQueue,
+          toRead: 2,
+          preferenceVersion: "pref_v1",
+          tiered: true,
+        });
+      if (path.endsWith("/digest"))
+        return json({
+          bodyMd: "# Digest",
+          lang: "en",
+          final: true,
+          picks: [{ paperId: "pap_a", source: "arxiv", day }],
+          radar: [
+            {
+              paperId: "pap_c",
+              source: "arxiv",
+              day,
+              level: "borrow",
+              fullTextRead: false,
+              reason: "Relevant",
+              relevance: "Fits",
+              angles: [],
+              action: "Check",
+              lookBack: false,
+            },
+          ],
+        });
+      if (/\/papers\//.test(path))
+        return json(papers.find((p) => path.endsWith(p.paperId)) ?? null);
+      if (/\/days\/\d{4}-\d\d-\d\d$/.test(path))
+        return json({
+          day,
+          status: "final",
+          counts: {
+            total: 4,
+            summarised: 4,
+            shortlisted: 4,
+            arxiv: 4,
+            venues: 0,
+            topics: { Vision: 4 },
+            sources: { arxiv: 4 },
+            venueCounts: {},
+          },
+          items: papers,
+          nextCursor: null,
+        });
+      if (path === "/events") {
+        const b = body as { paperId: string; kind: string };
+        if (b.kind === "skip") skipped.add(b.paperId);
+        return json(
+          state(b.paperId, {
+            skippedAt: skipped.has(b.paperId) ? "2026-11-24T02:00:00Z" : null,
+            libraryStatus: kept.get(b.paperId) ?? null,
+          }),
+        );
+      }
+      if (path === "/library") {
+        const b = body as { paperId: string; status: string };
+        kept.set(b.paperId, b.status);
+        return json({
+          paperId: b.paperId,
+          status: b.status,
+          tags: [],
+          addedVia: "triage",
+          addedAt: "2026-11-24T02:00:00Z",
+          updatedAt: "2026-11-24T02:00:00Z",
+          deletedAt: null,
+          rev: 1,
+        });
+      }
+      if (path.startsWith("/state")) {
+        const pid = parsed.searchParams.get("paperId") ?? "pap_a";
+        return json({
+          items: [
+            state(pid, {
+              skippedAt: skipped.has(pid) ? "2026-11-24T02:00:00Z" : null,
+              libraryStatus: kept.get(pid) ?? null,
+              libraryRev: kept.has(pid) ? 1 : null,
+            }),
+          ],
+          nextCursor: null,
+        });
+      }
+      return json(null);
+    }),
+  );
+
+  mount();
+  const list = await screen.findByRole("region", { name: "Paper list" });
+  await waitFor(() =>
+    expect(
+      within(
+        within(list).getByRole("button", { name: /Gamma study/ }),
+      ).getByText("Radar"),
+    ).toBeTruthy(),
+  );
+  expect(
+    within(within(list).getByRole("button", { name: /Alpha study/ })).getByText(
+      "Brief pick",
+    ),
+  ).toBeTruthy();
+
+  const card = await screen.findByRole("region", { name: "Triage queue" });
+  // Expand collapsed Tier 3 queue in TriageCard and rescue pap_b
+  fireEvent.click(
+    within(card).getByRole("button", {
+      name: /Show collapsed queue \(1 paper\)/,
+    }),
+  );
+  const tier3List = await within(card).findByRole("list", {
+    name: "Collapsed Tier 3 queue",
+  });
+  expect(tier3List.textContent).toContain("Incremental engineering tweak.");
+  fireEvent.click(within(tier3List).getByRole("button", { name: "To read" }));
+  await waitFor(() =>
+    expect(decisions(calls)).toContainEqual({
+      paperId: "pap_b",
+      source: "triage",
+      status: "to_read",
+      triageTier: "tier3",
+      isExploration: false,
+    }),
+  );
+  // TriageCard shows rescue ReasonChipBar immediately after rescuing from Tier 3
+  const rescueChipBar = await within(card).findByRole("region", {
+    name: "Optional decision reason",
+  });
+  fireEvent.click(
+    within(rescueChipBar).getByRole("button", { name: "Key method" }),
+  );
+  await waitFor(() =>
+    expect(decisions(calls)).toContainEqual({
+      paperId: "pap_b",
+      kind: "save",
+      source: "triage",
+      triageTier: "tier3",
+      reasonTag: "key_method",
+      isExploration: false,
+    }),
+  );
+
+  // Start Tier 1 triage, skip pap_c, click optional reason chip "Off-topic", then Expand Tier 2
+  fireEvent.click(
+    within(card).getByRole("button", { name: /Start triage|Continue triage/ }),
+  );
+  const bar = await screen.findByRole("toolbar", { name: "Triage decision" });
+  expect(screen.getByText(/Tier 1 · 1 of /)).toBeTruthy();
+  fireEvent.click(within(bar).getByRole("button", { name: /^Skip/ }));
+  await screen.findByRole("heading", { name: "Queue cleared" });
+  const chipBar = await screen.findByRole("region", {
+    name: "Optional decision reason",
+  });
+  fireEvent.click(within(chipBar).getByRole("button", { name: "Off-topic" }));
+  await waitFor(() =>
+    expect(decisions(calls)).toContainEqual({
+      paperId: "pap_c",
+      kind: "skip",
+      source: "triage",
+      triageTier: "tier1",
+      reasonTag: "off_topic",
+      isExploration: false,
+    }),
+  );
+
+  // Expand Tier 2 (+1) from TriageSummary and verify Explore badge
+  fireEvent.click(
+    screen.getAllByRole("button", { name: "Expand Tier 2 (+1)" })[0]!,
+  );
+  await screen.findByText(/Tier 2 · 2 of /);
+  expect(screen.getAllByText("Explore").length).toBeGreaterThanOrEqual(1);
+});
+
+it("preserves flat legacy mode when tiered is false even if rows carry tier", async () => {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      const path = new URL(url, "https://local").pathname.replace(
+        "/api/v1",
+        "",
+      );
+      if (path.endsWith("/triage"))
+        return json({
+          day,
+          items: queue.map((row, idx) => ({
+            ...row,
+            tier: idx === 0 ? "tier1" : "tier3",
+          })),
+          toRead: 2,
+          tiered: false,
+        });
+      if (path.endsWith("/digest")) return json(null);
+      if (/\/papers\//.test(path))
+        return json(papers.find((p) => path.endsWith(p.paperId)) ?? null);
+      if (/\/days\/\d{4}-\d\d-\d\d$/.test(path))
+        return json({
+          day,
+          status: "final",
+          counts: {
+            total: 4,
+            summarised: 4,
+            shortlisted: 4,
+            arxiv: 4,
+            venues: 0,
+            topics: { Vision: 4 },
+            sources: { arxiv: 4 },
+            venueCounts: {},
+          },
+          items: papers,
+          nextCursor: null,
+        });
+      return json(null);
+    }),
+  );
+
+  mount();
+  const card = await screen.findByRole("region", { name: "Triage queue" });
+  expect(
+    within(card).queryByRole("button", { name: /Expand Tier 2/ }),
+  ).toBeNull();
+  expect(
+    within(card).queryByRole("button", { name: /Show collapsed queue/ }),
+  ).toBeNull();
+  fireEvent.click(within(card).getByRole("button", { name: "Start triage" }));
+  await screen.findByRole("toolbar", { name: "Triage decision" });
+  expect(screen.getByText("Triage · 1 of 3")).toBeTruthy();
 });

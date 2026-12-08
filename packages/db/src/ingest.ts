@@ -157,6 +157,8 @@ export async function ingestDigest(
         body_md: v.bodyMd,
         picks: v.picks,
         radar: v.radar,
+        triage_plan: v.triagePlan ?? {},
+        preference_version: v.preferenceVersion ?? null,
         final: v.final,
       },
       true,
@@ -329,13 +331,15 @@ async function checkFinalDigest(
 ) {
   const stored = await db
     .prepare(
-      "SELECT body_md,picks,radar,final FROM digests WHERE day=? AND lang=? AND kind=?",
+      "SELECT body_md,picks,radar,triage_plan,preference_version,final FROM digests WHERE day=? AND lang=? AND kind=?",
     )
     .bind(v.day, v.lang, v.kind)
     .first<{
       body_md: string;
       picks: string;
       radar: string;
+      triage_plan: string;
+      preference_version: string | null;
       final: number;
     }>();
   if (
@@ -343,6 +347,8 @@ async function checkFinalDigest(
     (stored.body_md !== v.bodyMd ||
       stored.picks !== JSON.stringify(v.picks) ||
       stored.radar !== JSON.stringify(v.radar) ||
+      stored.triage_plan !== JSON.stringify(v.triagePlan ?? {}) ||
+      stored.preference_version !== (v.preferenceVersion ?? null) ||
       !v.final)
   )
     throw new FinalDigestConflict(rowsWritten);

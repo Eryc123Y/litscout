@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { schemas } from "@litscout/pipeline/contracts/index";
 import { defineConfig } from "@litscout/core";
@@ -1757,5 +1761,311 @@ describe("a day too big for the writer's input (11-24)", () => {
       clientsUsed: ["codex", "antigravity"],
       fallback: [{ from: "codex", to: "antigravity", reason: "exited 1" }],
     });
+  });
+});
+
+describe("preference memory, anchor examples, and tiered triagePlan", () => {
+  it("injects preferenceProfile SHA-256 version and anchors, redacts rationale leaks, and uploads triagePlan", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "litscout-pref-"));
+    try {
+      const secretLine =
+        "Private taste rule: always prioritize differentiable stereo matching papers from our internal benchmark.";
+      await writeFile(path.join(dir, "preference-profile.md"), secretLine);
+      const expectedVersion = createHash("sha256")
+        .update(secretLine)
+        .digest("hex")
+        .slice(0, 12);
+      const draft = JSON.stringify({
+        day,
+        lang: "en",
+        other: [{ paperId: "pap_one", gist: "A finding" }],
+        preferenceVersion: expectedVersion,
+        triagePlan: {
+          preferenceVersion: expectedVersion,
+          items: [
+            {
+              paperId: "pap_one",
+              tier: "tier1",
+              isExploration: false,
+              rationale: `Matches ${secretLine}`,
+            },
+          ],
+        },
+      });
+      const h = harness(draft);
+      h.deps.configDir = dir;
+      h.api.get.mockImplementation(async (route: string) =>
+        route.startsWith(`/feed/days/${day}`)
+          ? { day, status: "summarised", counts: {}, items: [paper] }
+          : route.startsWith("/operations")
+            ? {
+                ratings: [],
+                radar: [],
+                missed: [],
+                runs: [],
+                anchors: [
+                  {
+                    paperId: "pap_prev_1",
+                    title: "Previous Stereo Anchor",
+                    topics: ["Vision"],
+                    tldr: "Anchor TLDR ".repeat(30),
+                    signal: "rescue_fn",
+                    reasonTag: "key_method",
+                  },
+                ],
+              }
+            : null,
+      );
+      const result = await digestCommand(
+        ["run", "--client", "codex", "--day", day],
+        h.api,
+        h.deps,
+        defineConfig({
+          instance: { publicUrl: "https://local" },
+          digest: {
+            preferenceProfile: "preference-profile.md",
+            anchorExamplesLimit: 10,
+          },
+        }),
+      );
+      expect(result).toMatchObject({
+        status: "written",
+        redactions: 1,
+      });
+      const prompt = String(h.agent.mock.calls[0]![0].at(-1));
+      expect(prompt).toContain(expectedVersion);
+      expect(prompt).toContain("Previous Stereo Anchor");
+      expect(prompt).toContain("rescue_fn");
+      const putPayload = (h.write.mock.calls as unknown[][]).find(
+        ([route]) => route === `/digests/${day}`,
+      )?.[1] as {
+        preferenceVersion?: string;
+        triagePlan?: { items: { rationale: string }[] };
+      };
+      expect(putPayload.preferenceVersion).toBe(expectedVersion);
+      expect(putPayload.triagePlan?.items[0]?.rationale).toContain(
+        "[private context removed]",
+      );
+      expect(putPayload.triagePlan?.items[0]?.rationale).not.toContain(
+        "differentiable stereo matching papers from our internal benchmark",
+      );
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("truncates >50k preferenceProfile with warning and drops anchor TLDRs at level >= 3 under digestInputLimit", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "litscout-pref-big-"));
+    try {
+      const longPref = "P".repeat(55_000);
+      await writeFile(path.join(dir, "preference-profile.md"), longPref);
+      const anchorTldr = "ANCHOR_TLDR_MARKER_" + "x".repeat(250);
+      const bigItems = Array.from({ length: 1400 }, (_, i) => ({
+        ...paper,
+        paperId: `pap_${i}`,
+        title: "T".repeat(100),
+        abstract: "a".repeat(1400),
+        shortlisted: i < 400,
+        summaries: [
+          {
+            paperId: `pap_${i}`,
+            lang: "en",
+            content: {
+              tldr: "t".repeat(200),
+              motivation: "m".repeat(300),
+              method: "h".repeat(300),
+              result: "r".repeat(300),
+              conclusion: "c".repeat(300),
+            },
+          },
+        ],
+      }));
+      const h = harness(
+        JSON.stringify({
+          day,
+          lang: "en",
+          other: [{ paperId: "pap_0", gist: "A finding" }],
+        }),
+      );
+      const warnings: string[] = [];
+      h.deps.configDir = dir;
+      h.deps.flow = {
+        ...h.deps.flow,
+        warn: (msg) => warnings.push(msg),
+      };
+      h.api.get.mockImplementation(async (route: string) => {
+        if (route.startsWith(`/feed/days/${day}/full`)) {
+          const at = Number(
+            new URLSearchParams(route.split("?")[1]).get("cursor") ?? 0,
+          );
+          return {
+            day,
+            status: "summarised",
+            counts: {},
+            items: bigItems.slice(at, at + 50),
+            nextCursor: at + 50 < bigItems.length ? String(at + 50) : null,
+          };
+        }
+        return route.startsWith("/operations")
+          ? {
+              ratings: [],
+              radar: [],
+              missed: [],
+              runs: [],
+              anchors: [
+                {
+                  paperId: "pap_anchor",
+                  title: "Anchor Title",
+                  topics: ["Vision"],
+                  tldr: anchorTldr,
+                  signal: "tier1_fp",
+                  reasonTag: "off_topic",
+                },
+              ],
+            }
+          : null;
+      });
+      await expect(
+        digestCommand(
+          ["run", "--client", "codex", "--day", day],
+          h.api,
+          h.deps,
+          defineConfig({
+            instance: { publicUrl: "https://local" },
+            digest: { preferenceProfile: "preference-profile.md" },
+          }),
+        ),
+      ).resolves.toMatchObject({ status: "written" });
+      expect(warnings.some((w) => w.includes("50000"))).toBe(true);
+      const prompt = String(h.agent.mock.calls[0]![0].at(-1));
+      expect(prompt.length).toBeLessThanOrEqual(1_000_000);
+      expect(prompt).not.toContain("P".repeat(50_001));
+      expect(prompt).not.toContain("ANCHOR_TLDR_MARKER_");
+      expect(prompt).toContain("Anchor Title");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("repairs triagePlan duplicates, stray non-tier1 IDs, and overflow demotions; rejects hallucinated tier1 IDs", async () => {
+    const papers = [1, 2, 3, 4, 5].map((n) => ({
+      ...paper,
+      paperId: `pap_${n}`,
+      title: `Paper ${n}`,
+    }));
+    const repairedDraft = JSON.stringify({
+      day,
+      lang: "en",
+      other: [{ paperId: "pap_1", gist: "Finding" }],
+      triagePlan: {
+        preferenceVersion: null,
+        items: [
+          { paperId: "pap_1", tier: "tier1", rationale: "Must read 1." },
+          { paperId: "pap_2", tier: "tier1", rationale: "Must read 2." },
+          { paperId: "pap_3", tier: "tier1", rationale: "Overflow tier1." },
+          { paperId: "pap_1", tier: "tier3", rationale: "Duplicate lower." },
+          { paperId: "pap_stray", tier: "tier2", rationale: "Stray ID." },
+          {
+            paperId: "pap_4",
+            tier: "tier2",
+            isExploration: true,
+            rationale: "Explore slot.",
+          },
+          { paperId: "pap_5", tier: "tier2", rationale: "Normal tier2." },
+        ],
+      },
+    });
+    const h = harness(repairedDraft);
+    h.api.get.mockImplementation(async (route: string) =>
+      route.startsWith(`/feed/days/${day}`)
+        ? { day, status: "summarised", counts: {}, items: papers }
+        : route.startsWith("/operations")
+          ? { ratings: [], radar: [], missed: [], runs: [] }
+          : null,
+    );
+    const result = await digestCommand(
+      ["run", "--client", "codex", "--day", day],
+      h.api,
+      h.deps,
+      defineConfig({
+        instance: { publicUrl: "https://local" },
+        digest: { triageTier1Max: 2, triageTier2Max: 2 },
+      }),
+    );
+    expect(result).toMatchObject({ status: "written" });
+    const putPayload = (h.write.mock.calls as unknown[][]).find(
+      ([route]) => route === `/digests/${day}`,
+    )?.[1] as {
+      triagePlan: {
+        items: { paperId: string; tier: string; isExploration: boolean }[];
+      };
+    };
+    expect(putPayload.triagePlan.items).toEqual([
+      expect.objectContaining({ paperId: "pap_1", tier: "tier1" }),
+      expect.objectContaining({ paperId: "pap_2", tier: "tier1" }),
+      expect.objectContaining({
+        paperId: "pap_3",
+        tier: "tier2",
+        isExploration: false,
+      }),
+      expect.objectContaining({
+        paperId: "pap_4",
+        tier: "tier2",
+        isExploration: true,
+      }),
+      expect.objectContaining({
+        paperId: "pap_5",
+        tier: "tier3",
+        isExploration: false,
+      }),
+    ]);
+
+    // Hallucinated tier1 ID triggers retry then fails on second attempt
+    const badDraft = JSON.stringify({
+      day,
+      lang: "en",
+      other: [{ paperId: "pap_1", gist: "Finding" }],
+      triagePlan: {
+        preferenceVersion: null,
+        items: [
+          {
+            paperId: "pap_invented",
+            tier: "tier1",
+            rationale: "Hallucinated.",
+          },
+        ],
+      },
+    });
+    const hBad = harness(badDraft);
+    hBad.api.get.mockImplementation(async (route: string) =>
+      route.startsWith(`/feed/days/${day}`)
+        ? { day, status: "summarised", counts: {}, items: papers }
+        : route.startsWith("/operations")
+          ? { ratings: [], radar: [], missed: [], runs: [] }
+          : null,
+    );
+    await expect(
+      digestCommand(
+        ["run", "--client", "codex", "--day", day],
+        hBad.api,
+        hBad.deps,
+        defineConfig({ instance: { publicUrl: "https://local" } }),
+      ),
+    ).rejects.toThrow(/triagePlan tier1 names a paper outside this day/);
+    expect(hBad.agent).toHaveBeenCalledTimes(2);
+  });
+
+  it("handles missing preferenceProfile ENOENT gracefully with a warning", async () => {
+    const { readPreferenceProfile } = await import("../src/digest-research");
+    const warn = vi.fn();
+    const res = await readPreferenceProfile(
+      "nonexistent-preference-profile.md",
+      process.cwd(),
+      warn,
+    );
+    expect(res).toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("Preference profile not found"),
+    );
   });
 });

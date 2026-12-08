@@ -305,6 +305,12 @@ export function libraryItem(db: Database, paperId: string) {
   );
 }
 
+export type TriageTelemetry = {
+  triageTier?: "tier1" | "tier2" | "tier3";
+  reasonTag?: string;
+  isExploration?: boolean;
+};
+
 export function addLibraryItemQueries(
   paperId: string,
   source: string,
@@ -314,18 +320,33 @@ export function addLibraryItemQueries(
   /** Asked for by the reader: a new entry gets it, and an entry still at
    * "saved" or "to_read" moves to it. Left out, nothing changes a status. */
   status?: "to_read" | "saved",
-): [SQL, SQL] {
+  telemetry?: TriageTelemetry,
+): [SQL, ...SQL[]] {
   const incoming = JSON.stringify([...new Set(tags)]);
   const moves = status
     ? sql`library_items.status IN ('saved','to_read') AND library_items.status<>${status}`
     : sql`0`;
   const newTags = sql`SELECT incoming.value FROM json_each(excluded.tags) incoming
     WHERE NOT EXISTS(SELECT 1 FROM json_each(library_items.tags) stored WHERE stored.value=incoming.value)`;
+  const metaJson =
+    telemetry?.isExploration !== undefined
+      ? JSON.stringify({ isExploration: telemetry.isExploration })
+      : null;
   return [
-    sql`INSERT INTO events(id,user_id,paper_id,kind,day,source,at)
-      SELECT ${`evt_${ulid()}`},${OWNER},${paperId},'save',${day},${source},${now}
+    sql`INSERT INTO events(id,user_id,paper_id,kind,day,source,triage_tier,reason_tag,meta,at)
+      SELECT ${`evt_${ulid()}`},${OWNER},${paperId},'save',${day},${source},${telemetry?.triageTier ?? null},${telemetry?.reasonTag ?? null},${metaJson},${now}
       WHERE ${livePaper(paperId)} AND NOT EXISTS(
         SELECT 1 FROM library_items WHERE user_id=${OWNER} AND paper_id=${paperId} AND deleted_at IS NULL)`,
+    ...(status
+      ? [
+          sql`INSERT INTO events(id,user_id,paper_id,kind,day,source,triage_tier,reason_tag,meta,at)
+            SELECT ${`evt_${ulid()}`},${OWNER},${paperId},'library_transition',${day},${source},${telemetry?.triageTier ?? null},${telemetry?.reasonTag ?? null},
+              json_object('from',status,'to',${status}),${now}
+            FROM library_items
+            WHERE user_id=${OWNER} AND paper_id=${paperId} AND deleted_at IS NULL
+              AND status IN ('saved','to_read') AND status<>${status}`,
+        ]
+      : []),
     sql`INSERT INTO library_items(user_id,paper_id,added_via,added_at,updated_at,tags,status)
       SELECT ${OWNER},${paperId},${source.split(":")[0]},${now},${now},${incoming},${status ?? "saved"} WHERE ${livePaper(paperId)}
       ON CONFLICT(user_id,paper_id) DO UPDATE SET deleted_at=NULL,
@@ -352,9 +373,10 @@ export async function addLibraryItem(
   day: string,
   now: string,
   status?: "to_read" | "saved",
+  telemetry?: TriageTelemetry,
 ) {
   await atomic(db, [
-    ...addLibraryItemQueries(paperId, source, day, now, [], status),
+    ...addLibraryItemQueries(paperId, source, day, now, [], status, telemetry),
     // Keeping a paper takes back an earlier skip.
     sql`UPDATE paper_state SET skipped_at=NULL,updated_at=${now},rev=rev+1
       WHERE user_id=${OWNER} AND paper_id=${paperId} AND skipped_at IS NOT NULL
@@ -369,7 +391,12 @@ export async function editLibraryItem(
   ifRev: number,
   now: string,
   input: z.output<typeof editLibraryInput> | null,
+  transitionContext?: { day?: string; source?: string },
 ) {
+  const prev =
+    input?.status === "saved" || input?.status === "to_read"
+      ? await libraryItem(db, paperId)
+      : null;
   const where = sql`user_id=${OWNER} AND paper_id=${paperId} AND deleted_at IS NULL`;
   const change = input
     ? sql`status=coalesce(${input.status ?? null},status),tags=coalesce(${input.tags ? JSON.stringify([...new Set(input.tags)]) : null},tags)`
@@ -378,6 +405,20 @@ export async function editLibraryItem(
     db,
     sql`UPDATE library_items SET ${change}, updated_at=${now},rev=rev+1 WHERE ${where} AND rev=${ifRev} RETURNING *`,
   );
+  if (
+    item &&
+    prev &&
+    (prev.status === "saved" || prev.status === "to_read") &&
+    (item.status === "saved" || item.status === "to_read") &&
+    prev.status !== item.status
+  ) {
+    const transitionDay = transitionContext?.day ?? now.slice(0, 10);
+    const transitionSource = transitionContext?.source ?? "web";
+    await atomic(db, [
+      sql`INSERT INTO events(id,user_id,paper_id,kind,day,source,meta,at)
+        VALUES (${`evt_${ulid()}`},${OWNER},${paperId},'library_transition',${transitionDay},${transitionSource},${JSON.stringify({ from: prev.status, to: item.status })},${now})`,
+    ]);
+  }
   return item ? { item } : { current: await libraryItem(db, paperId) };
 }
 

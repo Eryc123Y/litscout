@@ -78,11 +78,23 @@ export const instanceSchema = z.object({
 });
 /** Why a paper is in the day's triage queue, strongest reason first. */
 export const triageReason = z.enum(["radar", "pick", "code"]);
+export const triageTier = z.enum(["tier1", "tier2", "tier3"]);
 export const triageQueueSchema = z.object({
   day: daySchema,
-  items: z.array(listPaperSchema.extend({ reason: triageReason })).max(200),
+  items: z
+    .array(
+      listPaperSchema.extend({
+        reason: triageReason,
+        tier: triageTier.optional(),
+        isExploration: z.boolean().optional(),
+        rationale: z.string().nullable().optional(),
+      }),
+    )
+    .max(200),
   /** How many papers wait in the library's To read section, on any day. */
   toRead: z.number(),
+  preferenceVersion: z.string().nullable().optional(),
+  tiered: z.boolean().optional(),
 });
 export type TriageQueue = z.infer<typeof triageQueueSchema>;
 export type TriageRow = TriageQueue["items"][number];

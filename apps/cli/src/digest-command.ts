@@ -20,14 +20,24 @@ import { fetchRadarText } from "./fulltext";
 import {
   localDigestResearch,
   readDigestBriefs,
+  readPreferenceProfile,
   remoteDigestResearch,
 } from "./digest-research";
 import { apiHost } from "./agent-api";
+const anchorExampleSchema = z.object({
+  paperId: z.string(),
+  title: z.string(),
+  topics: z.array(z.string()).max(20),
+  tldr: z.string().max(1000).default(""),
+  signal: z.enum(["positive", "rescue_fn", "tier1_fp"]),
+  reasonTag: z.string().max(64).nullable().optional(),
+});
 const operationsSchema = z.object({
   ratings: z.array(z.unknown()),
   radar: z.array(z.object({ paperId: z.string(), day: z.string() })),
   missed: z.array(missedSchema),
   runs: z.array(z.unknown()),
+  anchors: z.array(anchorExampleSchema).default([]),
 });
 async function context(
   day: string,
@@ -36,16 +46,21 @@ async function context(
   deps: FlowDeps,
   feed?: Awaited<ReturnType<typeof loadFullFeed>>,
 ) {
-  const briefs = readDigestBriefs(
-    config.digest.briefFiles,
-    deps.configDir ?? deps.cwd,
+  const base = deps.configDir ?? deps.cwd;
+  const briefs = readDigestBriefs(config.digest.briefFiles, base);
+  const preference = readPreferenceProfile(
+    config.digest.preferenceProfile,
+    base,
+    (message) => (deps.flow?.warn ?? console.warn)(message),
   );
-  const [loaded, inputs, ops] = await Promise.all([
+  const anchorsLimit = config.digest.anchorExamplesLimit;
+  const [loaded, inputs, preferenceProfile, ops] = await Promise.all([
     feed ?? loadFullFeed(api, day),
     briefs,
+    preference,
     api
       .get(
-        `/operations?from=${shiftDay(day, -config.digest.ratingsLookbackDays)}&to=${day}`,
+        `/operations?from=${shiftDay(day, -config.digest.ratingsLookbackDays)}&to=${day}&includeAnchors=1&anchorsLimit=${anchorsLimit}`,
       )
       .then((data) => operationsSchema.parse(data)),
   ]);
@@ -53,7 +68,7 @@ async function context(
   const local = config.digest.suggestionsPerDay
     ? await localDigestResearch(
         config.vault,
-        deps.configDir ?? deps.cwd,
+        base,
         config.research.contextBodies,
       )
     : undefined;
@@ -63,6 +78,7 @@ async function context(
     (config.digest.suggestionsPerDay && config.research.vaultIndex
       ? await remoteDigestResearch((path) => api.get(path))
       : undefined);
+  const anchorExamples = ops.anchors.slice(0, anchorsLimit);
   const input = schemas.context.parse({
     ...digestContext(
       day,
@@ -74,6 +90,8 @@ async function context(
       config.topics,
     ),
     ...research?.fields,
+    ...(preferenceProfile ? { preferenceProfile } : {}),
+    ...(anchorExamples.length ? { anchorExamples } : {}),
   });
   return { input, research };
 }

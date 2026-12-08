@@ -333,3 +333,254 @@ it("checks the new tool arguments", () => {
       .success,
   ).toBe(false);
 });
+
+it("sorts tiered triage_plan, falls back deterministically when empty, and records triage telemetry & library_transition", async () => {
+  const api = (route: string, init?: RequestInit) =>
+    app.request(
+      `/api/v1${route}`,
+      {
+        ...init,
+        headers: {
+          authorization: "Bearer " + token,
+          ...(init?.headers as Record<string, string> | undefined),
+        },
+      },
+      env,
+    );
+  // 1. Legacy fallback when triage_plan is '{}'
+  const legacyRes = await api(`/feed/days/${day}/triage`);
+  const legacyBody = (await legacyRes.json()) as {
+    data: {
+      tiered: boolean;
+      items: { paperId: string; tier: string; rationale: string | null }[];
+    };
+  };
+  expect(legacyBody.data.tiered).toBe(false);
+  expect(legacyBody.data.items[0]?.tier).toBeUndefined();
+
+  // 2. Tiered triage_plan overrides order, preserves rationale/isExploration, and appends unlisted candidates to tier3
+  await d1
+    .prepare(
+      "UPDATE digests SET triage_plan=?, preference_version=? WHERE day=? AND lang='en' AND kind='daily'",
+    )
+    .bind(
+      JSON.stringify({
+        preferenceVersion: "pref_123",
+        items: [
+          {
+            paperId: "pap_t4",
+            tier: "tier3",
+            isExploration: false,
+            rationale: "Duplicate lower.",
+          },
+          {
+            paperId: "pap_t4",
+            tier: "tier1",
+            isExploration: false,
+            rationale: "Top match for stereo.",
+          },
+          {
+            paperId: "pap_t3",
+            tier: "tier2",
+            isExploration: true,
+            rationale: "Explore slot.",
+          },
+          {
+            paperId: "pap_t2",
+            tier: "tier3",
+            isExploration: false,
+            rationale: "Incremental.",
+          },
+        ],
+      }),
+      "pref_123",
+      day,
+    )
+    .run();
+
+  const tieredRes = await api(`/feed/days/${day}/triage`);
+  const tieredBody = (await tieredRes.json()) as {
+    data: {
+      tiered: boolean;
+      preferenceVersion: string | null;
+      items: {
+        paperId: string;
+        tier: string;
+        isExploration: boolean;
+        rationale: string | null;
+      }[];
+    };
+  };
+  expect(tieredBody.data.tiered).toBe(true);
+  expect(tieredBody.data.preferenceVersion).toBe("pref_123");
+  expect(tieredBody.data.items[0]).toMatchObject({
+    paperId: "pap_t4",
+    tier: "tier1",
+    isExploration: false,
+    rationale: "Top match for stereo.",
+  });
+  expect(tieredBody.data.items[1]).toMatchObject({
+    paperId: "pap_t3",
+    tier: "tier2",
+    isExploration: true,
+    rationale: "Explore slot.",
+  });
+  expect(tieredBody.data.items[2]?.tier).toBe("tier3");
+  expect(tieredBody.data.items[2]?.rationale).toBe("Incremental.");
+  expect(tieredBody.data.items[3]?.tier).toBe("tier3");
+  expect(tieredBody.data.items[3]?.rationale).toBe(null);
+
+  // 3. MCP get_day(queue=true) keeps backward compatibility + adds tiered metadata
+  const call = tools();
+  const mcpQueue = (await call("get_day", { day, queue: true })) as {
+    papers: {
+      tiered?: boolean;
+      items: { paperId: string; tier?: string; rationale?: string | null }[];
+    };
+  };
+  expect(mcpQueue.papers.tiered).toBe(true);
+  expect(mcpQueue.papers.items[0]?.paperId).toBe("pap_t4");
+
+  // 4. Triage telemetry & library_transition events
+  await api("/events", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      paperId: "pap_t2",
+      kind: "skip",
+      source: "triage",
+      triageTier: "tier1",
+      reasonTag: "off_topic",
+      isExploration: false,
+    }),
+  });
+  await api("/library", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      paperId: "pap_t3",
+      source: "triage",
+      status: "to_read",
+      triageTier: "tier2",
+      isExploration: true,
+    }),
+  });
+  // Transition to_read -> saved via POST /library
+  await api("/library", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      paperId: "pap_t3",
+      source: "triage",
+      status: "saved",
+      triageTier: "tier2",
+    }),
+  });
+  const events = await d1
+    .prepare(
+      "SELECT kind,source,triage_tier,reason_tag,meta FROM events WHERE paper_id IN ('pap_t2','pap_t3') ORDER BY at, id",
+    )
+    .all<{
+      kind: string;
+      source: string;
+      triage_tier: string | null;
+      reason_tag: string | null;
+      meta: string | null;
+    }>();
+  expect(events.results).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        kind: "skip",
+        source: "triage",
+        triage_tier: "tier1",
+        reason_tag: "off_topic",
+      }),
+      expect.objectContaining({
+        kind: "library_transition",
+        source: "triage",
+        meta: JSON.stringify({ from: "to_read", to: "saved" }),
+      }),
+    ]),
+  );
+
+  // 5. Backfill reason_tag on existing 'save' event without inserting duplicate 'save'
+  await api("/events", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      paperId: "pap_t3",
+      kind: "save",
+      source: "triage",
+      triageTier: "tier2",
+      reasonTag: "explore_hit",
+    }),
+  });
+  const saveEvents = await d1
+    .prepare(
+      "SELECT kind,reason_tag FROM events WHERE paper_id='pap_t3' AND kind='save'",
+    )
+    .all<{ kind: string; reason_tag: string | null }>();
+  expect(saveEvents.results).toHaveLength(1);
+  expect(saveEvents.results[0]?.reason_tag).toBe("explore_hit");
+
+  // 6. Non-shortlisted, no-code exploration paper in triagePlan tier2 is NOT dropped
+  await d1.batch([
+    d1.prepare(
+      "INSERT INTO papers(id,title,title_norm,abstract,authors,source) VALUES ('pap_exp','Explore NoCode','explore nocode','An abstract.','[]','arxiv')",
+    ),
+    d1
+      .prepare(
+        "INSERT INTO feed_items(day,paper_id,source,rank_in_source,topics,shortlisted) VALUES (?,'pap_exp','arxiv',99,'[]',0)",
+      )
+      .bind(day),
+    d1
+      .prepare(
+        "UPDATE digests SET triage_plan=? WHERE day=? AND lang='en' AND kind='daily'",
+      )
+      .bind(
+        JSON.stringify({
+          preferenceVersion: "pref_123",
+          items: [
+            {
+              paperId: "pap_t4",
+              tier: "tier1",
+              isExploration: false,
+              rationale: "Top match.",
+            },
+            {
+              paperId: "pap_exp",
+              tier: "tier2",
+              isExploration: true,
+              rationale: "Cross-domain exploration.",
+            },
+          ],
+        }),
+        day,
+      ),
+  ]);
+  const expRes = await api(`/feed/days/${day}/triage`);
+  const expBody = (await expRes.json()) as {
+    data: {
+      items: { paperId: string; tier?: string; isExploration?: boolean }[];
+    };
+  };
+  expect(expBody.data.items).toContainEqual(
+    expect.objectContaining({
+      paperId: "pap_exp",
+      tier: "tier2",
+      isExploration: true,
+    }),
+  );
+  const expMcp = (await call("get_day", { day, queue: true })) as {
+    papers: {
+      items: { paperId: string; tier?: string; isExploration?: boolean }[];
+    };
+  };
+  expect(expMcp.papers.items).toContainEqual(
+    expect.objectContaining({
+      paperId: "pap_exp",
+      tier: "tier2",
+      isExploration: true,
+    }),
+  );
+});

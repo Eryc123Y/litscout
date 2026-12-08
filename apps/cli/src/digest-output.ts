@@ -175,6 +175,15 @@ function mapDigestText(
       reason: transform(row.reason),
       action: transform(row.action),
     })),
+    ...(draft.triagePlan !== undefined && {
+      triagePlan: {
+        ...draft.triagePlan,
+        items: draft.triagePlan.items.map((item) => ({
+          ...item,
+          rationale: transform(item.rationale) || "No rationale provided.",
+        })),
+      },
+    }),
   };
 }
 

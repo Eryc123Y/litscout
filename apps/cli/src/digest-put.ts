@@ -14,6 +14,7 @@ import {
   localDigestResearch,
   privateDigestText,
   readDigestBriefs,
+  readPreferenceProfile,
   type DigestResearch,
 } from "./digest-research";
 import { filterDigestOutput, markdownFilter } from "./digest-output";
@@ -73,6 +74,90 @@ export function repairRadarProjects<
   return { radar: repaired, repairs };
 }
 
+const tierPriority = { tier1: 0, tier2: 1, tier3: 2 } as const;
+
+function repairTriagePlan(
+  plan: NonNullable<DigestDraft["triagePlan"]>,
+  papers: FeedItem[],
+  config: LitScoutConfig,
+): { plan: NonNullable<DigestDraft["triagePlan"]>; repairs: string[] } {
+  const repairs: string[] = [];
+  const validIds = new Set(papers.map((p) => p.paperId));
+  const strayTier1 = plan.items
+    .filter((item) => item.tier === "tier1" && !validIds.has(item.paperId))
+    .map((item) => item.paperId);
+  if (strayTier1.length)
+    throw new DigestRuleError(
+      `triagePlan tier1 names a paper outside this day (${named(strayTier1)})`,
+    );
+
+  const inDay = plan.items.filter((item) => validIds.has(item.paperId));
+  const droppedStray = plan.items.length - inDay.length;
+  if (droppedStray)
+    repairs.push(
+      `Dropped ${droppedStray} triagePlan item${droppedStray === 1 ? "" : "s"} outside this day`,
+    );
+
+  // Deduplicate keeping highest priority tier (tier1 > tier2 > tier3), first occurrence on ties.
+  const best = new Map<string, (typeof inDay)[number]>();
+  for (const item of inDay) {
+    const prev = best.get(item.paperId);
+    if (!prev || tierPriority[item.tier] < tierPriority[prev.tier])
+      best.set(item.paperId, item);
+  }
+  const dedupedCount = inDay.length - best.size;
+  if (dedupedCount)
+    repairs.push(
+      `Deduplicated ${dedupedCount} repeated paper${dedupedCount === 1 ? "" : "s"} in triagePlan`,
+    );
+
+  const byTier: Record<"tier1" | "tier2" | "tier3", (typeof inDay)[number][]> =
+    { tier1: [], tier2: [], tier3: [] };
+  for (const item of best.values()) {
+    byTier[item.tier].push({
+      ...item,
+      isExploration: item.tier === "tier2" ? item.isExploration : false,
+    });
+  }
+
+  const tier1Max = config.digest.triageTier1Max;
+  const tier2Max = config.digest.triageTier2Max;
+  if (byTier.tier1.length > tier1Max) {
+    const overflow = byTier.tier1.splice(tier1Max);
+    repairs.push(
+      `Demoted ${overflow.length} excess tier1 item${overflow.length === 1 ? "" : "s"} to tier2`,
+    );
+    byTier.tier2.unshift(
+      ...overflow.map((item) => ({
+        ...item,
+        tier: "tier2" as const,
+        isExploration: false,
+      })),
+    );
+  }
+  if (byTier.tier2.length > tier2Max) {
+    const overflow = byTier.tier2.splice(tier2Max);
+    repairs.push(
+      `Demoted ${overflow.length} excess tier2 item${overflow.length === 1 ? "" : "s"} to tier3`,
+    );
+    byTier.tier3.unshift(
+      ...overflow.map((item) => ({
+        ...item,
+        tier: "tier3" as const,
+        isExploration: false,
+      })),
+    );
+  }
+
+  return {
+    plan: {
+      ...plan,
+      items: [...byTier.tier1, ...byTier.tier2, ...byTier.tier3],
+    },
+    repairs,
+  };
+}
+
 /**
  * Fixes rule breaks in a writer's draft that cost nothing to correct: picks
  * over a topic's limit, picks under a topic that is not configured, and
@@ -119,9 +204,19 @@ function repairDraft(
     repairs.push(
       `Dropped ${droppedJournal} journal pick${droppedJournal === 1 ? "" : "s"} that ${droppedJournal === 1 ? "is" : "are"} not a venue paper`,
     );
+  const triagePlan = draft.triagePlan
+    ? repairTriagePlan(draft.triagePlan, papers, config)
+    : undefined;
+  if (triagePlan) repairs.push(...triagePlan.repairs);
   // Report each kind of repair once, in a stable order.
   return {
-    draft: { ...draft, topics, journal, radar: radar.radar },
+    draft: {
+      ...draft,
+      topics,
+      journal,
+      radar: radar.radar,
+      ...(triagePlan ? { triagePlan: triagePlan.plan } : {}),
+    },
     repairs: [...new Set(repairs)],
   };
 }
@@ -243,6 +338,10 @@ async function uploadDraft(
       radar: draft.radar,
       final: draft.final,
       ...(draft.suggestions?.length ? { suggestions: draft.suggestions } : {}),
+      ...(draft.triagePlan ? { triagePlan: draft.triagePlan } : {}),
+      ...(draft.preferenceVersion !== undefined
+        ? { preferenceVersion: draft.preferenceVersion }
+        : {}),
     },
     20 + (draft.suggestions?.length ?? 0),
     "PUT",
@@ -256,13 +355,16 @@ export async function putDigest(
 ) {
   const draft = digestSchema.parse(JSON.parse(await readFile(file, "utf8")));
   const base = deps.configDir ?? deps.cwd;
-  const [briefs, research] = await Promise.all([
+  const [briefs, research, preference] = await Promise.all([
     readDigestBriefs(config.digest.briefFiles, base),
     config.digest.suggestionsPerDay
       ? localDigestResearch(config.vault, base, false)
       : undefined,
+    readPreferenceProfile(config.digest.preferenceProfile, base),
   ]);
-  return putDigestDraft(draft, api, deps, config, research, briefs);
+  return putDigestDraft(draft, api, deps, config, research, briefs, {
+    preferenceText: preference?.body,
+  });
 }
 export async function putDigestDraft(
   input: unknown,
@@ -274,7 +376,8 @@ export async function putDigestDraft(
   {
     dryRun = false,
     namedDay = false,
-  }: { dryRun?: boolean; namedDay?: boolean } = {},
+    preferenceText,
+  }: { dryRun?: boolean; namedDay?: boolean; preferenceText?: string } = {},
 ) {
   const proposed = digestSchema.parse(input);
   // A dry run checks the draft against a day that may have its digest.
@@ -295,7 +398,7 @@ export async function putDigestDraft(
   const { draft, droppedSuggestions, redactions } = filterDigestOutput(
     repaired,
     feed.items,
-    privateDigestText(briefs, research),
+    privateDigestText(briefs, research, preferenceText),
     config.topics.map(({ name }) => name),
   );
   const completion = summaryCompletion(feed.items, draft.lang);

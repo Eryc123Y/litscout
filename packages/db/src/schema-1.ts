@@ -333,6 +333,9 @@ export const events = sqliteTable(
     kind: text("kind").notNull(),
     day: text("day").notNull(),
     source: text("source").notNull(),
+    triageTier: text("triage_tier"),
+    reasonTag: text("reason_tag"),
+    meta: text("meta"),
     at: text("at")
       .notNull()
       .default(sql`(strftime('%Y-%m-%dT%H:%M:%fZ','now'))`),
@@ -344,6 +347,11 @@ export const events = sqliteTable(
     index("events_ratings_by_day")
       .on(t.userId, t.day, t.at, t.id, t.paperId, t.kind, t.source)
       .where(sql`kind IN ('rate_up','rate_down','rate_clear')`),
+    index("events_triage_feedback")
+      .on(t.userId, t.day, t.kind, t.source)
+      .where(
+        sql`source='triage' OR kind IN ('skip','unskip','save','library_transition')`,
+      ),
   ],
 );
 

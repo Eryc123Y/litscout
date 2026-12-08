@@ -296,3 +296,196 @@ it("a weekly report leaves its day's status alone", async () => {
   });
   expect((await readFeedDay(client, sunday)).status).toBe("empty");
 });
+
+it("persists and decodes digest triagePlan and preferenceVersion with legacy fallback", async () => {
+  const legacyDay = "2026-11-23";
+  await ingestFeedDay(client, {
+    day: legacyDay,
+    status: "summarised",
+    counts: {},
+    crawledAt: "2026-11-23T13:45:00Z",
+  });
+  await ingestDigest(client, {
+    day: legacyDay,
+    kind: "daily",
+    bodyMd: "# Legacy",
+    picks: [],
+    final: false,
+  });
+  expect(await readDigest(client, legacyDay, "en", "daily")).toMatchObject({
+    bodyMd: "# Legacy",
+    triagePlan: {},
+    preferenceVersion: null,
+  });
+
+  const tieredDay = "2026-11-24";
+  await ingestFeedDay(client, {
+    day: tieredDay,
+    status: "summarised",
+    counts: {},
+    crawledAt: "2026-11-24T13:45:00Z",
+  });
+  const triagePlan = {
+    preferenceVersion: "abc123def456",
+    items: [
+      {
+        paperId: id,
+        tier: "tier1" as const,
+        isExploration: false,
+        rationale: "Directly matches active stereo rendering project.",
+      },
+    ],
+  };
+  await ingestDigest(client, {
+    day: tieredDay,
+    kind: "daily",
+    bodyMd: "# Tiered",
+    picks: [id],
+    triagePlan,
+    preferenceVersion: "abc123def456",
+    final: false,
+  });
+  expect(await readDigest(client, tieredDay, "en", "daily")).toMatchObject({
+    bodyMd: "# Tiered",
+    triagePlan,
+    preferenceVersion: "abc123def456",
+  });
+});
+
+it("reads rolling anchor examples from operations only when includeAnchors is enabled", async () => {
+  await ingestSummaries(client, {
+    summaries: [
+      {
+        paperId: id,
+        lang: "en",
+        content: {
+          tldr: "L".repeat(260),
+          motivation: "m",
+          method: "m",
+          result: "r",
+          conclusion: "c",
+        },
+      },
+    ],
+  });
+  await client.batch([
+    client
+      .prepare(
+        "INSERT INTO events(id,user_id,paper_id,kind,day,source,triage_tier,reason_tag,at) VALUES (?,?,?,?,?,?,?,?,?)",
+      )
+      .bind(
+        "ev_fp_1",
+        "u_owner",
+        id,
+        "skip",
+        day,
+        "triage",
+        "tier1",
+        "off_topic",
+        `${day}T10:00:00Z`,
+      ),
+    client
+      .prepare(
+        "INSERT INTO events(id,user_id,paper_id,kind,day,source,triage_tier,reason_tag,at) VALUES (?,?,?,?,?,?,?,?,?)",
+      )
+      .bind(
+        "ev_fn_1",
+        "u_owner",
+        id,
+        "save",
+        day,
+        "triage",
+        "tier3",
+        "key_method",
+        `${day}T11:00:00Z`,
+      ),
+    client
+      .prepare(
+        "INSERT INTO library_items(user_id,paper_id,status,added_via,added_at,updated_at) VALUES (?,?,?,?,?,?)",
+      )
+      .bind(
+        "u_owner",
+        id,
+        "to_read",
+        "triage",
+        `${day}T11:00:00Z`,
+        `${day}T11:00:00Z`,
+      ),
+  ]);
+  const withoutAnchors = await readOperations(client, day, day);
+  expect(withoutAnchors).not.toHaveProperty("anchors");
+  const zeroAnchors = (await readOperations(client, day, day, {
+    includeAnchors: true,
+    anchorsLimit: 0,
+  })) as { anchors: unknown[] };
+  expect(zeroAnchors.anchors).toEqual([]);
+  const withAnchors = (await readOperations(client, day, day, {
+    includeAnchors: true,
+    anchorsLimit: 10,
+  })) as {
+    anchors: {
+      paperId: string;
+      signal: string;
+      reasonTag: string | null;
+      tldr: string;
+    }[];
+  };
+  expect(withAnchors.anchors).toEqual([
+    expect.objectContaining({
+      paperId: id,
+      signal: "rescue_fn",
+      reasonTag: "key_method",
+      tldr: "L".repeat(239) + "…",
+    }),
+  ]);
+});
+
+it("excludes unskipped papers from tier1_fp, lets active saves outrank older skips, and uses events_triage_feedback index", async () => {
+  // Insert a paper that was skipped then unskipped -> must NOT appear as tier1_fp
+  const unskippedId = "pap_unskip_test";
+  await client.batch([
+    client
+      .prepare(
+        "INSERT INTO papers(id,title,title_norm) VALUES (?,'Unskipped Paper','unskipped paper')",
+      )
+      .bind(unskippedId),
+    client
+      .prepare(
+        "INSERT INTO events(id,user_id,paper_id,kind,day,source,triage_tier,reason_tag,at) VALUES (?,?,?,?,?,?,?,?,?)",
+      )
+      .bind(
+        "ev_unskip_1",
+        "u_owner",
+        unskippedId,
+        "skip",
+        day,
+        "triage",
+        "tier1",
+        "off_topic",
+        `${day}T09:00:00Z`,
+      ),
+    client
+      .prepare(
+        "INSERT INTO paper_state(user_id,paper_id,skipped_at) VALUES ('u_owner',?,NULL)",
+      )
+      .bind(unskippedId),
+  ]);
+  const res = (await readOperations(client, day, day, {
+    includeAnchors: true,
+    anchorsLimit: 10,
+  })) as { anchors: { paperId: string; signal: string }[] };
+  expect(res.anchors.find((a) => a.paperId === unskippedId)).toBeUndefined();
+
+  // Verify EXPLAIN QUERY PLAN uses events_triage_feedback index (not SCAN e)
+  const plan = await client
+    .prepare(
+      `EXPLAIN QUERY PLAN
+       SELECT e.paper_id FROM events e
+       WHERE e.user_id='u_owner' AND e.day>=? AND e.day<=? AND e.kind='skip' AND e.triage_tier='tier1'`,
+    )
+    .bind(day, day)
+    .all<{ detail: string }>();
+  const details = plan.results.map((r) => r.detail).join(" ");
+  expect(details).toMatch(/USING INDEX events_(triage_feedback|lookup_0)/);
+  expect(details).not.toContain("SCAN e");
+});

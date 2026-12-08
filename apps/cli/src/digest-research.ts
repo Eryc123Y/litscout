@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { lstat, readFile } from "node:fs/promises";
 import path from "node:path";
@@ -7,6 +8,37 @@ import {
   type VaultConfig,
 } from "@litscout/sync/vault-source";
 import { hash, parseNote } from "@litscout/sync/vault-note";
+
+export const preferenceProfileMaxChars = 50_000;
+
+export async function readPreferenceProfile(
+  file: string | undefined,
+  base: string,
+  warn?: (message: string) => void,
+): Promise<{ version: string; body: string } | undefined> {
+  if (!file) return undefined;
+  const resolved = path.resolve(base, file);
+  let raw: string;
+  try {
+    raw = await readFile(resolved, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      warn?.(
+        `Preference profile not found at ${resolved}; continuing without it.`,
+      );
+      return undefined;
+    }
+    throw error;
+  }
+  const version = createHash("sha256").update(raw).digest("hex").slice(0, 12);
+  if (raw.length > preferenceProfileMaxChars) {
+    warn?.(
+      `Preference profile exceeds ${preferenceProfileMaxChars} chars (${raw.length}); truncating.`,
+    );
+    return { version, body: raw.slice(0, preferenceProfileMaxChars) };
+  }
+  return { version, body: raw };
+}
 
 export function readDigestBriefs(files: string[], base: string) {
   return Promise.all(
@@ -90,8 +122,10 @@ const words = new Intl.Segmenter(undefined, { granularity: "word" });
 export function privateDigestText(
   briefs: { body: string }[],
   research: DigestResearch,
+  preferenceText?: string,
 ) {
   const text = briefs.map(({ body }) => body);
+  if (preferenceText?.trim()) text.push(preferenceText);
   if (research) {
     text.push(...research.bodies);
     for (const { title, description } of [

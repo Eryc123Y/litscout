@@ -168,7 +168,7 @@ export function registerFeedTools(
     "get_day",
     {
       description:
-        "Read one reading day: the morning brief (radar, picks per topic, idea suggestions), counts by topic and source, and a page of papers on the reader's topics. Defaults to the newest day with a digest. A search over the whole day (q, 3+ characters) or shortlisted: false includes papers outside the topics. Filter by topic; page with cursor. code: true keeps papers with public code; decision filters by the reader's own decision (open leaves out skipped papers; to_read, saved, skipped). Each paper's readingState says whether it was read or skipped and its library status. queue: true returns the day's triage queue instead of a page: the brief's radar items and picks, then papers on the topics with public code, each with its reason, and toRead, the number of papers waiting in the Library's To read.",
+        "Read one reading day: the morning brief (radar, picks per topic, idea suggestions), counts by topic and source, and a page of papers on the reader's topics. Defaults to the newest day with a digest. A search over the whole day (q, 3+ characters) or shortlisted: false includes papers outside the topics. Filter by topic; page with cursor. code: true keeps papers with public code; decision filters by the reader's own decision (open leaves out skipped papers; to_read, saved, skipped). Each paper's readingState says whether it was read or skipped and its library status. queue: true returns the day's triage queue instead of a page, ordered by tier1 / tier2 / tier3 (with optional tier, isExploration, rationale) alongside reason and toRead.",
       inputSchema: getDayInput,
       annotations: readAnnotations,
     },
@@ -206,6 +206,7 @@ export function registerFeedTools(
               items: triage.items,
               nextCursor: null,
               toRead: triage.toRead,
+              ...(triage.tiered !== undefined ? { tiered: triage.tiered } : {}),
             },
           };
         // A filtered page scans a bounded window and can come back short

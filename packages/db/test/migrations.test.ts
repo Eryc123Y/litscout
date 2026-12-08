@@ -739,3 +739,31 @@ it("upgrades a 0014 staging-shaped database through the latest migration within 
     await h.close();
   }
 }, 30_000);
+
+it("applies migration 0028 with schema version 27, triage_plan defaults, and events telemetry index", async () => {
+  const { db, close } = await databaseHarness("d1");
+  try {
+    const version = await db.get<{ version: number }>(
+      sql`SELECT version FROM litscout_schema`,
+    );
+    expect(version?.version).toBe(27);
+    const digestCols = await db.all<{ name: string }>(
+      sql`PRAGMA table_info(digests)`,
+    );
+    expect(digestCols.map((c) => c.name)).toEqual(
+      expect.arrayContaining(["triage_plan", "preference_version"]),
+    );
+    const eventCols = await db.all<{ name: string }>(
+      sql`PRAGMA table_info(events)`,
+    );
+    expect(eventCols.map((c) => c.name)).toEqual(
+      expect.arrayContaining(["triage_tier", "reason_tag", "meta"]),
+    );
+    const indexes = await db.all<{ name: string }>(
+      sql`SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='events'`,
+    );
+    expect(indexes.map((i) => i.name)).toContain("events_triage_feedback");
+  } finally {
+    await close();
+  }
+});

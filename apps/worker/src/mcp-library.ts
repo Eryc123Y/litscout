@@ -243,24 +243,24 @@ export function registerLibraryTools(
       annotations: { destructiveHint: false, openWorldHint: false },
     },
     async ({ paperId, if_rev, status, tags }) =>
-      run(
-        async (db) =>
-          versioned(
-            await editLibraryItem(
-              db,
-              paperId,
+      run(async (db) => {
+        const now = new Date();
+        return versioned(
+          await editLibraryItem(
+            db,
+            paperId,
+            if_rev,
+            now.toISOString(),
+            {
               if_rev,
-              new Date().toISOString(),
-              {
-                if_rev,
-                status,
-                tags,
-              },
-            ),
-            "library item",
+              status,
+              tags,
+            },
+            { day: userDay(env, now), source },
           ),
-        "activity",
-      ),
+          "library item",
+        );
+      }, "activity"),
   );
   server.registerTool(
     "remove_from_library",

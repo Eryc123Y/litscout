@@ -781,3 +781,123 @@ test("reads an arXiv PDF beside the summary on a wide screen", async ({
   await expect(reader).toBeVisible();
   await expect(panel).toBeVisible();
 });
+
+test("tiered triage walks Tier 1 with keyboard shortcuts, expands Tier 2 Explore, and reveals collapsed Tier 3", async ({
+  page,
+}, testInfo) => {
+  await page.route("**/api/v1/events", async (route) => {
+    const body = route.request().postDataJSON() as {
+      paperId: string;
+      kind: string;
+    };
+    await route.fulfill({
+      json: {
+        success: true,
+        data: {
+          paperId: body.paperId,
+          readAt: null,
+          starred: false,
+          readLater: false,
+          rating: "none",
+          libraryRev: null,
+          libraryStatus: null,
+          skippedAt: body.kind === "skip" ? "2026-11-17T04:00:00Z" : null,
+        },
+      },
+    });
+  });
+  await page.route("**/api/v1/library", async (route) => {
+    const body = route.request().postDataJSON() as {
+      paperId: string;
+      status: string;
+    };
+    await route.fulfill({
+      json: {
+        success: true,
+        data: {
+          paperId: body.paperId,
+          status: body.status,
+          tags: [],
+          addedVia: "triage",
+          addedAt: "2026-11-17T04:00:00Z",
+          updatedAt: "2026-11-17T04:00:00Z",
+          deletedAt: null,
+          rev: 1,
+        },
+      },
+    });
+  });
+  await page.route("**/api/v1/feed/days/2026-11-17/triage", async (route) => {
+    const response = await route.fetch();
+    const json = (await response.json()) as {
+      success: boolean;
+      data: {
+        day: string;
+        items: Record<string, unknown>[];
+        toRead: number;
+      };
+    };
+    const items = json.data.items.slice(0, 3).map((item, i) => ({
+      ...item,
+      readingState: { readAt: null, skippedAt: null, library: null },
+      tier: i === 0 ? "tier1" : i === 1 ? "tier2" : "tier3",
+      isExploration: i === 1,
+      rationale:
+        i === 0
+          ? "Core match for active project."
+          : i === 1
+            ? "Exploration slot outside frequent topics."
+            : "Incremental baseline paper.",
+    }));
+    await route.fulfill({
+      response,
+      json: {
+        success: true,
+        data: { ...json.data, items, tiered: true },
+      },
+    });
+  });
+
+  await page.goto("/app/days/2026-11-17");
+  const card = page.getByRole("region", { name: "Triage queue" });
+  await expect(card).toBeVisible();
+
+  await card
+    .getByRole("button", { name: /Start triage|Continue triage/ })
+    .click();
+  const bar = page.getByRole("toolbar", { name: "Triage decision" });
+  await expect(bar).toBeVisible();
+  await expect(page.getByText(/Tier 1 · 1 of /)).toBeVisible();
+
+  // Keyboard shortcut X skips, U undoes, L marks To read
+  await page.keyboard.press("x");
+  await expect(
+    page.getByRole("region", { name: "Optional decision reason" }).first(),
+  ).toBeVisible();
+  await page.keyboard.press("u");
+  await expect(page.getByText(/Tier 1 · 1 of /)).toBeVisible();
+  await page.keyboard.press("l");
+
+  // Expand Tier 2 Explore
+  await page
+    .getByRole("button", { name: "Expand Tier 2 (+1)" })
+    .first()
+    .click();
+  await expect(page.getByText(/Tier 2 · 2 of /)).toBeVisible();
+  await expect(page.getByText("Explore").first()).toBeVisible();
+
+  // Exit back to full list and check collapsed Tier 3 toggle
+  if (testInfo.project.name === "phone") {
+    await page.keyboard.press("Escape");
+  }
+  await card.getByRole("button", { name: "Back to the full list" }).click();
+  await expect(
+    card.getByRole("button", { name: /Show collapsed queue \(1 paper\)/ }),
+  ).toBeVisible();
+  await card
+    .getByRole("button", { name: /Show collapsed queue \(1 paper\)/ })
+    .click();
+  await expect(
+    card.getByRole("list", { name: "Collapsed Tier 3 queue" }),
+  ).toBeVisible();
+});

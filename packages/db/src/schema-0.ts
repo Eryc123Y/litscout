@@ -265,6 +265,11 @@ export const digests = sqliteTable(
       .$type<unknown[]>()
       .notNull()
       .default(sql`'[]'`),
+    triagePlan: text("triage_plan", { mode: "json" })
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default(sql`'{}'`),
+    preferenceVersion: text("preference_version"),
     final: integer("final", { mode: "boolean" })
       .notNull()
       .default(sql`0`),
