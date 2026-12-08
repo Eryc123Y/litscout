@@ -202,7 +202,12 @@ feedApi.get("/papers/:id", async (c) => {
         404,
       );
 });
-const operationsQuery = z.object({ from: daySchema, to: daySchema });
+const operationsQuery = z.object({
+  from: daySchema,
+  to: daySchema,
+  includeAnchors: z.enum(["0", "1"]).optional(),
+  anchorsLimit: z.coerce.number().int().min(0).max(100).default(30),
+});
 const digestQuery = z.object({
   lang: langSchema.default("en"),
   kind: z.enum(["daily", "weekly"]).default("daily"),
@@ -321,7 +326,10 @@ feedApi.get("/operations", async (c) => {
   const q = operationsQuery.parse(c.req.query());
   return apiJson(c, {
     success: true,
-    data: await readOperations(c.env.DB!, q.from, q.to),
+    data: await readOperations(c.env.DB!, q.from, q.to, {
+      includeAnchors: q.includeAnchors === "1",
+      anchorsLimit: q.anchorsLimit,
+    }),
   });
 });
 feedApi.get("/sync/cursors", async (c) => {

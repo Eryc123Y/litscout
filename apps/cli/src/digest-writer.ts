@@ -162,7 +162,11 @@ export async function writeDigest(
             config,
             research,
             input.briefs,
-            { dryRun, namedDay: values.day !== undefined },
+            {
+              dryRun,
+              namedDay: values.day !== undefined,
+              preferenceText: input.preferenceProfile?.body,
+            },
           )),
           ...(dryRun ? { attempts } : {}),
           ...chain.report(),
@@ -250,10 +254,43 @@ function digestPrompt(input: DigestInput, config: LitScoutConfig) {
   }
 }
 
+function promptAnchorExamples(
+  anchors: DigestInput["anchorExamples"],
+  level: number,
+) {
+  if (!anchors?.length) return undefined;
+  return anchors.map((item) => ({
+    ...item,
+    tldr:
+      level >= 3
+        ? ""
+        : item.tldr.length > 240
+          ? item.tldr.slice(0, 239) + "…"
+          : item.tldr,
+  }));
+}
+
 function promptAt(input: DigestInput, config: LitScoutConfig, level: number) {
-  const { candidates, all, radar, fulltext, ...context } = input;
+  const {
+    candidates,
+    all,
+    radar,
+    fulltext,
+    preferenceProfile,
+    anchorExamples,
+    ...restContext
+  } = input;
+  const compressedAnchors = promptAnchorExamples(anchorExamples, level);
+  const context = {
+    ...restContext,
+    ...(preferenceProfile ? { preferenceProfile } : {}),
+    ...(compressedAnchors ? { anchorExamples: compressedAnchors } : {}),
+  };
   const block = (tag: string, data: unknown) =>
     `<${tag}>\n${JSON.stringify(data).replaceAll("<", "\\u003c")}\n</${tag}>`;
+  const prefNote = preferenceProfile
+    ? `Use preferenceProfile (version "${preferenceProfile.version}") and anchorExamples (positive, rescue_fn, tier1_fp) as long-term taste signals, alongside briefs. Set preferenceVersion to "${preferenceProfile.version}" and triagePlan.preferenceVersion to "${preferenceProfile.version}". `
+    : `Set preferenceVersion and triagePlan.preferenceVersion to null unless preferenceProfile is supplied. `;
   return (
     "Write a LitScout daily digest. Return only a JSON object matching this schema: " +
     draftSchemaText() +
@@ -261,7 +298,8 @@ function promptAt(input: DigestInput, config: LitScoutConfig, level: number) {
     `Review each configured topic in topicCandidates, using its exact name and keywords. Read its matching papers first (paperIds refer to all), then consider close fits from the wider list. Use the abstracts in candidates where available. Return at most ${config.digest.picksPerTopic} pick(s) per topic in topics. Include worthwhile picks for each topic that has them; leave a topic empty only if nothing is worth highlighting. List each paper once across topics, radar, other and journal.\n` +
     "radar lists today's papers that touch the briefs; an entry with only a paperId is given in full in candidates. " +
     "For each radar hit, use a short project label based on the supplied briefs in project (e.g. Thesis · depth estimation). Omit it if no project is identifiable. Do not invent a projectId. Grade radar as borrow unless supplied fulltext confirms reading; do not invent evidence. In reason, say what the paper shows. In relevance, say in one or two sentences why it bears on that project now, naming the project's own question or method from the briefs. In angles, give one to three different ways it could help, each one sentence: for example a method to borrow, an experiment or baseline to add, a limit or counter-example to test, or a framing for the writing. In action, give the single next step.\n" +
-    `Propose up to ${config.digest.suggestionsPerDay} suggestions in suggestions, using exact IDs from openIdeas, vaultProjects and today's papers. Use combination to connect two or more open ideas, paper_for_idea to link one paper to one open idea, and new_idea for a direction based on a paper. Write a short rationale in bodyMd. Keep briefs and vault text private. Use your own words in every output field. Do not include Markdown images or links to hosts outside today’s paper links. Omit weak matches.\n` +
+    `Also rank today's triage candidates (radar hits, topics/other/journal picks, and shortlisted candidates with code links) into triagePlan.items: tier1 (3 to ${config.digest.triageTier1Max} must-read papers with a 1-sentence rationale tied to briefs or preferenceProfile), tier2 (up to ${config.digest.triageTier2Max} extended papers, including 1 to 2 explicit exploration slots marked isExploration: true from outside frequent topics), and tier3 (remaining candidates, each with a concise 1-sentence demotion rationale). ${prefNote}\n` +
+    `Propose up to ${config.digest.suggestionsPerDay} suggestions in suggestions, using exact IDs from openIdeas, vaultProjects and today's papers. Use combination to connect two or more open ideas, paper_for_idea to link one paper to one open idea, and new_idea for a direction based on a paper. Write a short rationale in bodyMd. Keep briefs, preferenceProfile, and vault text private. Use your own words in every output field. Do not include Markdown images or links to hosts outside today’s paper links. Omit weak matches.\n` +
     block(
       "paper-data",
       promptPaperData({ candidates, all, radar, fulltext }, level),

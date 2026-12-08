@@ -351,3 +351,38 @@ it("persists and decodes digest triagePlan and preferenceVersion with legacy fal
     preferenceVersion: "abc123def456",
   });
 });
+
+it("reads rolling anchor examples from operations only when includeAnchors is enabled", async () => {
+  await client.batch([
+    client
+      .prepare(
+        "INSERT INTO events(id,user_id,paper_id,kind,day,source,triage_tier,reason_tag,at) VALUES (?,?,?,?,?,?,?,?,?)",
+      )
+      .bind(
+        "ev_fp_1",
+        "u_owner",
+        id,
+        "skip",
+        day,
+        "triage",
+        "tier1",
+        "off_topic",
+        `${day}T10:00:00Z`,
+      ),
+  ]);
+  const withoutAnchors = await readOperations(client, day, day);
+  expect(withoutAnchors).not.toHaveProperty("anchors");
+  const withAnchors = (await readOperations(client, day, day, {
+    includeAnchors: true,
+    anchorsLimit: 10,
+  })) as {
+    anchors: { paperId: string; signal: string; reasonTag: string | null }[];
+  };
+  expect(withAnchors.anchors).toEqual([
+    expect.objectContaining({
+      paperId: id,
+      signal: "tier1_fp",
+      reasonTag: "off_topic",
+    }),
+  ]);
+});

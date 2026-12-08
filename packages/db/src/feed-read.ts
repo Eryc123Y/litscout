@@ -13,10 +13,117 @@ export async function readDigest(
     .first<Record<string, unknown>>();
   return row ? decodeRow(row) : null;
 }
+export type AnchorExampleRow = {
+  paperId: string;
+  title: string;
+  topics: string[];
+  tldr: string;
+  signal: "positive" | "rescue_fn" | "tier1_fp";
+  reasonTag: string | null;
+};
+
+const parseTopics = (raw: unknown): string[] => {
+  if (Array.isArray(raw))
+    return raw.filter((v): v is string => typeof v === "string");
+  if (typeof raw === "string") {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.filter((v): v is string => typeof v === "string")
+        : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+};
+
+const clipTldr = (raw: unknown) => {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  return trimmed.length > 240 ? trimmed.slice(0, 239) + "…" : trimmed;
+};
+
+export async function readAnchorExamples(
+  db: IngestDatabase,
+  from: string,
+  to: string,
+  limit = 30,
+): Promise<AnchorExampleRow[]> {
+  if (limit <= 0) return [];
+  const sampleLimit = Math.min(limit * 2, 200);
+  const [eventRows, libraryRows] = await db.batch([
+    db
+      .prepare(
+        `SELECT e.paper_id, p.title, e.kind, e.triage_tier, e.reason_tag,
+          (SELECT f.topics FROM feed_items f WHERE f.paper_id=e.paper_id ORDER BY f.day DESC LIMIT 1) AS topics,
+          (SELECT json_extract(s.content,'$.tldr') FROM summaries s WHERE s.paper_id=e.paper_id AND s.kind='five_part' ORDER BY (s.lang='en') DESC LIMIT 1) AS tldr
+         FROM events e
+         JOIN papers p ON p.id=e.paper_id AND p.deleted_at IS NULL
+         WHERE e.user_id='u_owner' AND e.day>=? AND e.day<=?
+           AND ((e.kind='skip' AND e.triage_tier='tier1') OR e.kind='save')
+         ORDER BY e.at DESC, e.id DESC
+         LIMIT ?`,
+      )
+      .bind(from, to, sampleLimit),
+    db
+      .prepare(
+        `SELECT l.paper_id, p.title,
+          (SELECT f.topics FROM feed_items f WHERE f.paper_id=l.paper_id ORDER BY f.day DESC LIMIT 1) AS topics,
+          (SELECT json_extract(s.content,'$.tldr') FROM summaries s WHERE s.paper_id=l.paper_id AND s.kind='five_part' ORDER BY (s.lang='en') DESC LIMIT 1) AS tldr
+         FROM library_items l
+         JOIN papers p ON p.id=l.paper_id AND p.deleted_at IS NULL
+         WHERE l.user_id='u_owner' AND l.deleted_at IS NULL
+           AND l.status IN ('to_read','saved','reading','read')
+           AND substr(l.added_at,1,10)>=? AND substr(l.added_at,1,10)<=?
+         ORDER BY l.added_at DESC, l.paper_id DESC
+         LIMIT ?`,
+      )
+      .bind(from, to, limit),
+  ]);
+  const seen = new Map<string, AnchorExampleRow>();
+  const priority = { rescue_fn: 3, tier1_fp: 2, positive: 1 } as const;
+  const record = (row: AnchorExampleRow) => {
+    const prev = seen.get(row.paperId);
+    if (!prev || priority[row.signal] > priority[prev.signal])
+      seen.set(row.paperId, row);
+  };
+  for (const r of eventRows!.results as Record<string, unknown>[]) {
+    const kind = String(r.kind ?? "");
+    const tier = r.triage_tier ? String(r.triage_tier) : null;
+    const signal: AnchorExampleRow["signal"] =
+      kind === "skip" && tier === "tier1"
+        ? "tier1_fp"
+        : kind === "save" && tier === "tier3"
+          ? "rescue_fn"
+          : "positive";
+    record({
+      paperId: String(r.paper_id),
+      title: String(r.title ?? ""),
+      topics: parseTopics(r.topics).slice(0, 20),
+      tldr: clipTldr(r.tldr),
+      signal,
+      reasonTag: r.reason_tag ? String(r.reason_tag) : null,
+    });
+  }
+  for (const r of libraryRows!.results as Record<string, unknown>[]) {
+    record({
+      paperId: String(r.paper_id),
+      title: String(r.title ?? ""),
+      topics: parseTopics(r.topics).slice(0, 20),
+      tldr: clipTldr(r.tldr),
+      signal: "positive",
+      reasonTag: null,
+    });
+  }
+  return [...seen.values()].slice(0, limit);
+}
+
 export async function readOperations(
   db: IngestDatabase,
   from: string,
   to: string,
+  options: { includeAnchors?: boolean; anchorsLimit?: number } = {},
 ) {
   const results = await db.batch([
     db
@@ -38,10 +145,15 @@ export async function readOperations(
       )
       .bind(from, to),
   ]);
-  return Object.fromEntries(
+  const base = Object.fromEntries(
     ["runs", "ratings", "radar", "missed"].map((key, i) => [
       key,
       results[i]!.results.map((r) => decodeRow(r as Record<string, unknown>)),
     ]),
   );
+  if (!options.includeAnchors) return base;
+  return {
+    ...base,
+    anchors: await readAnchorExamples(db, from, to, options.anchorsLimit),
+  };
 }

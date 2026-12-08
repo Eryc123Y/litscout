@@ -102,6 +102,16 @@ if [ -n "${LITSCOUT_BRIEFS:-}" ]; then
     fi
   done
 fi
+if [ -n "${LITSCOUT_PREFERENCE_PROFILE:-}" ]; then
+  echo "== preference profile"
+  if node -e 'process.stdout.write(require("fs").readFileSync(process.argv[1]))' "$LITSCOUT_PREFERENCE_PROFILE" |
+    ssh -o BatchMode=yes -o ConnectTimeout=20 "$HOST" \
+      "sudo -n install -d -m 700 -o litscout -g litscout $BRIEFS_DIR && sudo -n -u litscout tee $BRIEFS_DIR/preference-profile.md.new > /dev/null && sudo -n -u litscout mv $BRIEFS_DIR/preference-profile.md.new $BRIEFS_DIR/preference-profile.md"; then
+    echo "copied"
+  else
+    failed=1
+  fi
+fi
 hour=$(date +%H)
 # From 10:00 to 12:59, check from outside that the server started today's
 # main run (an unreachable server counts too); one message a day at most.
