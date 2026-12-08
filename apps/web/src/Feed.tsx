@@ -359,14 +359,16 @@ function ReadingWorkspace({
       close: pdfShown ? () => closePdf() : reader.id ? closeReader : undefined,
       pdfUrl: reader.selected ? paperPdfUrl(reader.selected) : undefined,
       readPdf: wide && selectedPdf ? () => setPdfOpen(true) : undefined,
-      extra: triagePaper
+      extra: triage.active
         ? {
-            ...Object.fromEntries(
-              Object.entries(triageKeys).map(([key, to]) => [
-                key,
-                () => decideOpen(to),
-              ]),
-            ),
+            ...(triagePaper
+              ? Object.fromEntries(
+                  Object.entries(triageKeys).map(([key, to]) => [
+                    key,
+                    () => decideOpen(to),
+                  ]),
+                )
+              : {}),
             u: triage.canUndo ? undoDecision : undefined,
           }
         : undefined,

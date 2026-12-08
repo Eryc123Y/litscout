@@ -37,6 +37,7 @@ import { ApiFailure } from "@litscout/pipeline/api-failure";
 import { operationalReason } from "./operational-errors";
 import type { BudgetReconciliation } from "./budget-reconcile";
 import { cutoverCheck, cutoverOptions } from "./cutover-command";
+import { tasteCommand, tasteOptions } from "./taste-command";
 export type { SetupDeps } from "./command-types";
 function noOptions(
   command: string,
@@ -114,6 +115,8 @@ export function parseCommand(input: readonly string[]) {
       return serverOptions(rest);
     case "backup":
       return backupOptions(rest);
+    case "taste":
+      return tasteOptions(rest);
   }
   if (explicit) throw new UsageError("This command does not use --config");
   const help = rest.includes("--help") || rest.includes("-h");
@@ -254,6 +257,33 @@ async function dispatch(
     onResolved(path.resolve(deps.cwd, "litscout.config.ts"));
     return result;
   }
+  if (command === "taste") {
+    if (rest[0] === "eval") {
+      return {
+        data: await tasteCommand(
+          rest,
+          undefined,
+          deps,
+          (
+            await commandConfig(deps, explicit).catch(() => ({
+              config: undefined,
+            }))
+          ).config ?? (await import("@litscout/core")).defineConfig({}),
+        ),
+      };
+    }
+    const loaded = await commandConfig(deps, explicit);
+    onResolved(loaded.file);
+    const config = (await endpointConfig(loaded.config, deps.dir)).config;
+    return {
+      data: await tasteCommand(
+        rest,
+        await flowApi(deps, config),
+        { ...deps, configDir: path.dirname(loaded.file) },
+        config,
+      ),
+    };
+  }
   if (["deploy", "doctor", "token", "cutover"].includes(command ?? ""))
     return configuredCommand(args, deps, explicit, onResolved);
   if (command === "pair") documentedCommands.pair(rest, explicit);
@@ -271,6 +301,7 @@ async function dispatch(
       "Cutover: cutover check [--reports-dir DIR] [--backup FILE] [--accept-overlap], shadow report (--old-digest FILE | --old-digests DIR) [--old-completed-at ISO] [--new-day DAY] [--client NAME], sidecar cutover|rollback, vault enable-writes --digests-dir PATH [--dry-run] [--adopt].",
       "Trends: trends [--topic T] [--month YYYY-MM], trends refresh [--month YYYY-MM], trends backfill.",
       "Daily recovery: day reopen <day> [--dry-run] [--yes].",
+      "Taste & eval: taste export --days N --out FILE, taste eval --dataset FILE [--out FILE], taste reflect --days N [--dataset FILE] [--out FILE].",
       "Setup: init, doctor [--live], sidecar shadow|restore|old-prompt, token create [--dry-run], token list|revoke; deploy [--name NAME] [--dry-run] [--allow-over-budget] [--skip-keys | --keys-from-env]. All commands accept --json.",
     );
   return {

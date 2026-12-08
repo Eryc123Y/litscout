@@ -72,3 +72,16 @@ for (const path of [
     await page.goto(path);
     expect(await violations(page)).toEqual([]);
   });
+
+test("tiered triage view passes axe", async ({ page }) => {
+  await page.goto("/app/days/2026-11-17");
+  const card = page.getByRole("region", { name: "Triage queue" });
+  await expect(card).toBeVisible();
+  await card
+    .getByRole("button", { name: /Start triage|Continue triage/ })
+    .click();
+  await expect(
+    page.getByRole("toolbar", { name: "Triage decision" }),
+  ).toBeVisible();
+  expect(await violations(page)).toEqual([]);
+});
