@@ -133,14 +133,16 @@ libraryApi.post("/library/save", async (c) => {
 libraryApi.post(zoteroImportPath, importZotero);
 libraryApi.patch("/library/:paperId", async (c) => {
   const v = editLibraryInput.parse(await c.req.json());
+  const now = new Date();
   return versioned(
     c,
     await editLibraryItem(
       db(c),
       paperIdSchema.parse(c.req.param("paperId")),
       v.if_rev,
-      new Date().toISOString(),
+      now.toISOString(),
       v,
+      { day: userDay(c.env, now), source: "web" },
     ),
   );
 });

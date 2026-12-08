@@ -16,6 +16,7 @@ import { readingStateSchema } from "@litscout/pipeline/library-contracts";
 import { apiGet, apiMutation } from "./api";
 import {
   decisionOf,
+  enqueueDecision,
   useDecide,
   type Decision,
   type TriageTier,
@@ -101,9 +102,7 @@ export function useTriage(day: string, enabled: boolean) {
     () => (all ?? []).filter((row) => size === "all" || row.reason !== "code"),
     [all, size],
   );
-  const hasTiers = Boolean(
-    query.data?.tiered || sizedRows.some((row) => row.tier !== undefined),
-  );
+  const hasTiers = Boolean(query.data?.tiered);
   const tier1Rows = useMemo(
     () => (hasTiers ? sizedRows.filter((row) => row.tier === "tier1") : []),
     [hasTiers, sizedRows],
@@ -181,20 +180,22 @@ export function useTriage(day: string, enabled: boolean) {
       if (!chipPrompt) return;
       const current = chipPrompt;
       setChipPrompt(null);
-      void apiMutation(
-        "/events",
-        "POST",
-        {
-          paperId: current.paperId,
-          kind: current.kind === "skip" ? "skip" : "save",
-          source: "triage",
-          ...(current.triageTier ? { triageTier: current.triageTier } : {}),
-          reasonTag,
-          ...(current.isExploration !== undefined
-            ? { isExploration: current.isExploration }
-            : {}),
-        },
-        readingStateSchema,
+      void enqueueDecision(() =>
+        apiMutation(
+          "/events",
+          "POST",
+          {
+            paperId: current.paperId,
+            kind: current.kind === "skip" ? "skip" : "save",
+            source: "triage",
+            ...(current.triageTier ? { triageTier: current.triageTier } : {}),
+            reasonTag,
+            ...(current.isExploration !== undefined
+              ? { isExploration: current.isExploration }
+              : {}),
+          },
+          readingStateSchema,
+        ),
       ).catch(() => undefined);
     },
     toRead: query.data?.toRead ?? 0,
@@ -415,6 +416,13 @@ export function TriageCard({
             ))}
           </ul>
         )}
+      {triage.chipPrompt?.kind === "rescue" && (
+        <ReasonChipBar
+          prompt={triage.chipPrompt}
+          onTag={triage.tagReason}
+          onDismiss={triage.dismissChip}
+        />
+      )}
     </section>
   );
 }
@@ -486,6 +494,7 @@ export function TriageBar({
   paper,
   position,
   total,
+  tiered,
   onDecide,
   onUndo,
   chipPrompt,
@@ -495,6 +504,7 @@ export function TriageBar({
   paper: TriageRow;
   position: number;
   total: number;
+  tiered?: boolean;
   onDecide: (to: Exclude<Decision, "none">) => void;
   onUndo?: () => void;
   chipPrompt?: ChipPrompt | null;
@@ -502,7 +512,7 @@ export function TriageBar({
   onDismissChip?: () => void;
 }) {
   const decision = decisionOf(paper.readingState);
-  const labelPrefix = paper.tier ? tierLabels[paper.tier] : "Triage";
+  const labelPrefix = tiered && paper.tier ? tierLabels[paper.tier] : "Triage";
   return (
     <div className="triage-bar mb-4 flex flex-col gap-2 border-b pb-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">

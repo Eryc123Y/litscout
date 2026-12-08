@@ -509,6 +509,7 @@ function ReadingWorkspace({
       paper={triagePaper}
       position={triageAt + 1}
       total={triage.rows.length}
+      tiered={triage.tiered}
       onDecide={decideOpen}
       onUndo={triage.canUndo ? undoDecision : undefined}
       chipPrompt={triage.chipPrompt}

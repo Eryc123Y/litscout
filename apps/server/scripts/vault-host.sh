@@ -93,9 +93,14 @@ if [ -n "${LITSCOUT_BRIEFS:-}" ]; then
     echo "== brief $name"
     # Read with node: on macOS a scheduler's shell may not open files under
     # ~/Documents, while node (which also runs the sync) may.
+    if ! node -e 'const fs=require("fs"); const b=fs.readFileSync(process.argv[1]); if(!b.length) process.exit(2);' "$brief" 2>/dev/null; then
+      echo "skipped: missing or empty"
+      failed=1
+      continue
+    fi
     if node -e 'process.stdout.write(require("fs").readFileSync(process.argv[1]))' "$brief" |
       ssh -o BatchMode=yes -o ConnectTimeout=20 "$HOST" \
-        "sudo -n install -d -m 700 -o litscout -g litscout $BRIEFS_DIR && sudo -n -u litscout tee $BRIEFS_DIR/$name.new > /dev/null && sudo -n -u litscout mv $BRIEFS_DIR/$name.new $BRIEFS_DIR/$name"; then
+        "sudo -n install -d -m 700 -o litscout -g litscout $BRIEFS_DIR && sudo -n -u litscout tee $BRIEFS_DIR/$name.new > /dev/null && if sudo -n -u litscout test -s $BRIEFS_DIR/$name.new; then sudo -n -u litscout mv $BRIEFS_DIR/$name.new $BRIEFS_DIR/$name; else sudo -n -u litscout rm -f $BRIEFS_DIR/$name.new; exit 1; fi"; then
       echo "copied"
     else
       failed=1
@@ -104,9 +109,12 @@ if [ -n "${LITSCOUT_BRIEFS:-}" ]; then
 fi
 if [ -n "${LITSCOUT_PREFERENCE_PROFILE:-}" ]; then
   echo "== preference profile"
-  if node -e 'process.stdout.write(require("fs").readFileSync(process.argv[1]))' "$LITSCOUT_PREFERENCE_PROFILE" |
+  if ! node -e 'const fs=require("fs"); const b=fs.readFileSync(process.argv[1]); if(!b.length) process.exit(2);' "$LITSCOUT_PREFERENCE_PROFILE" 2>/dev/null; then
+    echo "skipped: missing or empty"
+    failed=1
+  elif node -e 'process.stdout.write(require("fs").readFileSync(process.argv[1]))' "$LITSCOUT_PREFERENCE_PROFILE" |
     ssh -o BatchMode=yes -o ConnectTimeout=20 "$HOST" \
-      "sudo -n install -d -m 700 -o litscout -g litscout $BRIEFS_DIR && sudo -n -u litscout tee $BRIEFS_DIR/preference-profile.md.new > /dev/null && sudo -n -u litscout mv $BRIEFS_DIR/preference-profile.md.new $BRIEFS_DIR/preference-profile.md"; then
+      "sudo -n install -d -m 700 -o litscout -g litscout $BRIEFS_DIR && sudo -n -u litscout tee $BRIEFS_DIR/preference-profile.md.new > /dev/null && if sudo -n -u litscout test -s $BRIEFS_DIR/preference-profile.md.new; then sudo -n -u litscout mv $BRIEFS_DIR/preference-profile.md.new $BRIEFS_DIR/preference-profile.md; else sudo -n -u litscout rm -f $BRIEFS_DIR/preference-profile.md.new; exit 1; fi"; then
     echo "copied"
   else
     failed=1

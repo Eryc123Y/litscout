@@ -52,16 +52,30 @@ export async function readAnchorExamples(
 ): Promise<AnchorExampleRow[]> {
   if (limit <= 0) return [];
   const sampleLimit = Math.min(limit * 2, 200);
-  const [eventRows, libraryRows] = await db.batch([
+  const [skipRows, saveRows, libraryRows] = await db.batch([
     db
       .prepare(
-        `SELECT e.paper_id, p.title, e.kind, e.triage_tier, e.reason_tag,
+        `SELECT e.paper_id, p.title, e.reason_tag,
           (SELECT f.topics FROM feed_items f WHERE f.paper_id=e.paper_id ORDER BY f.day DESC LIMIT 1) AS topics,
           (SELECT json_extract(s.content,'$.tldr') FROM summaries s WHERE s.paper_id=e.paper_id AND s.kind='five_part' ORDER BY (s.lang='en') DESC LIMIT 1) AS tldr
          FROM events e
          JOIN papers p ON p.id=e.paper_id AND p.deleted_at IS NULL
-         WHERE e.user_id='u_owner' AND e.day>=? AND e.day<=?
-           AND ((e.kind='skip' AND e.triage_tier='tier1') OR e.kind='save')
+         JOIN paper_state ps ON ps.user_id='u_owner' AND ps.paper_id=e.paper_id AND ps.deleted_at IS NULL AND ps.skipped_at IS NOT NULL
+         WHERE e.user_id='u_owner' AND e.day>=? AND e.day<=? AND e.kind='skip' AND e.triage_tier='tier1'
+           AND NOT EXISTS (SELECT 1 FROM library_items l WHERE l.user_id='u_owner' AND l.paper_id=e.paper_id AND l.deleted_at IS NULL)
+         ORDER BY e.at DESC, e.id DESC
+         LIMIT ?`,
+      )
+      .bind(from, to, sampleLimit),
+    db
+      .prepare(
+        `SELECT e.paper_id, p.title, e.triage_tier, e.reason_tag,
+          (SELECT f.topics FROM feed_items f WHERE f.paper_id=e.paper_id ORDER BY f.day DESC LIMIT 1) AS topics,
+          (SELECT json_extract(s.content,'$.tldr') FROM summaries s WHERE s.paper_id=e.paper_id AND s.kind='five_part' ORDER BY (s.lang='en') DESC LIMIT 1) AS tldr
+         FROM events e
+         JOIN papers p ON p.id=e.paper_id AND p.deleted_at IS NULL
+         JOIN library_items l ON l.user_id='u_owner' AND l.paper_id=e.paper_id AND l.deleted_at IS NULL
+         WHERE e.user_id='u_owner' AND e.day>=? AND e.day<=? AND e.kind='save'
          ORDER BY e.at DESC, e.id DESC
          LIMIT ?`,
       )
@@ -82,27 +96,31 @@ export async function readAnchorExamples(
       .bind(from, to, limit),
   ]);
   const seen = new Map<string, AnchorExampleRow>();
-  const priority = { rescue_fn: 3, tier1_fp: 2, positive: 1 } as const;
+  // Active library saves (rescue_fn / positive) always outrank older tier1_fp skips.
+  const priority = { rescue_fn: 3, positive: 2, tier1_fp: 1 } as const;
   const record = (row: AnchorExampleRow) => {
     const prev = seen.get(row.paperId);
     if (!prev || priority[row.signal] > priority[prev.signal])
       seen.set(row.paperId, row);
   };
-  for (const r of eventRows!.results as Record<string, unknown>[]) {
-    const kind = String(r.kind ?? "");
-    const tier = r.triage_tier ? String(r.triage_tier) : null;
-    const signal: AnchorExampleRow["signal"] =
-      kind === "skip" && tier === "tier1"
-        ? "tier1_fp"
-        : kind === "save" && tier === "tier3"
-          ? "rescue_fn"
-          : "positive";
+  for (const r of skipRows!.results as Record<string, unknown>[]) {
     record({
       paperId: String(r.paper_id),
       title: String(r.title ?? ""),
       topics: parseTopics(r.topics).slice(0, 20),
       tldr: clipTldr(r.tldr),
-      signal,
+      signal: "tier1_fp",
+      reasonTag: r.reason_tag ? String(r.reason_tag) : null,
+    });
+  }
+  for (const r of saveRows!.results as Record<string, unknown>[]) {
+    const tier = r.triage_tier ? String(r.triage_tier) : null;
+    record({
+      paperId: String(r.paper_id),
+      title: String(r.title ?? ""),
+      topics: parseTopics(r.topics).slice(0, 20),
+      tldr: clipTldr(r.tldr),
+      signal: tier === "tier3" ? "rescue_fn" : "positive",
       reasonTag: r.reason_tag ? String(r.reason_tag) : null,
     });
   }

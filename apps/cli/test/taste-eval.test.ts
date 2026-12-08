@@ -16,6 +16,14 @@ import {
   type EvalDayRecord,
   type EvalSummary,
 } from "@litscout/pipeline/eval/index";
+import { databaseHarness } from "@litscout/db/test/harness";
+import { readDayPage } from "@litscout/db/bounded-read";
+import { listFeedDays } from "@litscout/db/feed";
+import { readOperations } from "@litscout/db/feed-read";
+import { addLibraryItem } from "@litscout/db/library";
+import { readState, recordEvent } from "@litscout/db/library-state";
+import { readTriageQueue } from "@litscout/db/triage-read";
+import { runCommand } from "../src/setup-commands";
 import { tasteCommand, tasteOptions } from "../src/taste-command";
 import type { FlowDeps } from "../src/flow-runtime";
 import type { FeedApi } from "@litscout/pipeline/api";
@@ -203,6 +211,68 @@ describe("offline 3-way eval & zero-leakage metrics", () => {
         { ...base, ndcgAt10: 0.76 },
       ).passed,
     ).toBe(false);
+
+    // Zero-decision days are excluded from labeledDays and precision averaging
+    const unreviewedDay = sanitizeEvalDayRecord({
+      day: "2026-11-20",
+      candidates: [
+        { paperId: "pap_u1", title: "Unreviewed", topics: ["Vision"] },
+      ],
+      labels: [
+        {
+          paperId: "pap_u1",
+          relevance: 0,
+          skipped: false,
+          rescuedFromTier3: false,
+          skippedFromTier1: false,
+        },
+      ],
+    });
+    const withUnreviewed = evaluateRankings(
+      [days[0]!, unreviewedDay],
+      [rankBaselineA(days[0]!), rankBaselineA(unreviewedDay)],
+    );
+    expect(withUnreviewed.labeledDays).toBe(1);
+    expect(withUnreviewed.precisionAt5).toBeGreaterThan(0);
+
+    // Baseline A derives tier1/tier3 from its own rankedIds (not candidate.triageTier)
+    const misTieredDay = sanitizeEvalDayRecord({
+      day: "2026-11-21",
+      candidates: [
+        {
+          paperId: "pap_bad",
+          title: "Bad",
+          inRadar: true,
+          triageTier: "tier3",
+        },
+        {
+          paperId: "pap_good",
+          title: "Good",
+          inRadar: false,
+          triageTier: "tier1",
+        },
+      ],
+      labels: [
+        {
+          paperId: "pap_bad",
+          relevance: 0,
+          skipped: true,
+          rescuedFromTier3: false,
+          skippedFromTier1: false,
+        },
+        {
+          paperId: "pap_good",
+          relevance: 2,
+          skipped: false,
+          rescuedFromTier3: false,
+          skippedFromTier1: false,
+        },
+      ],
+    });
+    const baseARank = rankBaselineA(misTieredDay);
+    const baseAEval = evaluateRankings([misTieredDay], [baseARank]);
+    // Baseline A put pap_bad at rank 0 (its tier1), so tier1SkipRate = 0.5 (1 of 2), not 0
+    expect(baseAEval.tier1SkipRate).toBe(0.5);
   });
 });
 
@@ -241,6 +311,26 @@ describe("litscout taste CLI", () => {
         get: vi.fn(async (route: string) => {
           if (route.startsWith("/feed/days?")) {
             return [{ day: "2026-11-17", status: "final" }];
+          }
+          if (route.startsWith("/state")) {
+            return {
+              items: [
+                {
+                  paperId: "pap_1",
+                  readAt: null,
+                  starred: false,
+                  readLater: false,
+                  rating: "none",
+                  libraryRev: 1,
+                  libraryStatus: "to_read",
+                  skippedAt: null,
+                },
+              ],
+              nextCursor: null,
+            };
+          }
+          if (route.startsWith("/operations")) {
+            return { anchors: [] };
           }
           if (route.startsWith("/feed/days/2026-11-17/full")) {
             return {
@@ -356,12 +446,165 @@ describe("litscout taste CLI", () => {
         config,
       )) as {
         autoApplied: boolean;
+        gateStatus: string;
+        gate: unknown;
         proposals: unknown[];
       };
       expect(reflected.autoApplied).toBe(false);
-      expect(reflected.proposals.length).toBeGreaterThanOrEqual(2);
+      expect(reflected.gateStatus).toBe("pending_candidate_eval");
+      expect(reflected.gate).toBeNull();
+      expect(reflected.proposals).toEqual([]);
       expect(await readFile(profilePath, "utf8")).toBe(originalProfile);
+
+      // Offline `runCommand(["taste", "reflect", "--dataset", ...])` works without config/API
+      const out: string[] = [];
+      const code = await runCommand(
+        ["taste", "reflect", "--dataset", datasetPath, "--json"],
+        {
+          cwd: dir,
+          dir,
+          templateDir: dir,
+          bundlePath: "",
+          print: (msg: string) => out.push(msg),
+          run: vi.fn(),
+          fetch: vi.fn(),
+          prompt: vi.fn(),
+          isTTY: false,
+        } as unknown as FlowDeps,
+      );
+      expect(code).toBe(0);
+      expect(JSON.parse(out.join("")).data.gateStatus).toBe(
+        "pending_candidate_eval",
+      );
     } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("exports non-zero labels from real D1 full-feed + /state + /operations and sets triageTier null on legacy tiered:false days", async () => {
+    const h = await databaseHarness("d1");
+    const dir = await mkdtemp(path.join(tmpdir(), "litscout-taste-d1-"));
+    try {
+      const d1 = h.db.$client as unknown as D1Database;
+      const exportDay = "2026-11-18";
+      await d1.batch([
+        d1
+          .prepare("INSERT INTO feed_days(day,status) VALUES (?,'final')")
+          .bind(exportDay),
+        d1.prepare(
+          "INSERT INTO papers(id,title,title_norm,abstract,authors,source) VALUES ('pap_e1','Saved Paper','saved paper','Abs','[]','arxiv'),('pap_e2','Skipped Paper','skipped paper','Abs','[]','arxiv')",
+        ),
+        d1
+          .prepare(
+            "INSERT INTO feed_items(day,paper_id,source,rank_in_source,topics,shortlisted) VALUES (?,'pap_e1','arxiv',1,'[\"Vision\"]',1),(?,'pap_e2','arxiv',2,'[\"Vision\"]',1)",
+          )
+          .bind(exportDay, exportDay),
+        d1
+          .prepare(
+            "INSERT INTO digests(day,lang,kind,body_md,picks,radar) VALUES (?,'en','daily','Brief','[\"pap_e1\"]','[]')",
+          )
+          .bind(exportDay),
+      ]);
+      await addLibraryItem(
+        h.db,
+        "pap_e1",
+        "triage",
+        exportDay,
+        `${exportDay}T03:00:00Z`,
+        "to_read",
+      );
+      await recordEvent(
+        h.db,
+        "pap_e2",
+        "skip",
+        exportDay,
+        `${exportDay}T03:01:00Z`,
+        "triage",
+        { triageTier: "tier1", reasonTag: "off_topic" },
+      );
+
+      const d1Api = {
+        get: vi.fn(async (route: string) => {
+          const url = new URL(route, "https://local");
+          if (url.pathname === "/feed/days") {
+            return listFeedDays(
+              h.db,
+              100,
+              url.searchParams.get("before") ?? undefined,
+            );
+          }
+          if (url.pathname === `/feed/days/${exportDay}/full`) {
+            return readDayPage(
+              d1,
+              exportDay,
+              {
+                limit: 50,
+                cursor: url.searchParams.get("cursor") ?? undefined,
+              },
+              false,
+              false,
+              true,
+            );
+          }
+          if (url.pathname === `/feed/days/${exportDay}/triage`) {
+            return readTriageQueue(d1, exportDay, "en");
+          }
+          if (url.pathname === "/state") {
+            return readState(h.db, {
+              day: url.searchParams.get("day") ?? exportDay,
+              after: url.searchParams.get("after") ?? undefined,
+              limit: 100,
+            });
+          }
+          if (url.pathname === "/operations") {
+            return readOperations(
+              h.db.$client as unknown as D1Database,
+              url.searchParams.get("from") ?? exportDay,
+              url.searchParams.get("to") ?? exportDay,
+              { includeAnchors: true, anchorsLimit: 100 },
+            );
+          }
+          return null;
+        }),
+      } as unknown as FeedApi;
+
+      const deps = {
+        cwd: dir,
+        dir,
+        configDir: dir,
+        templateDir: dir,
+        bundlePath: "",
+        print: vi.fn(),
+        run: vi.fn(),
+        fetch: vi.fn(),
+        prompt: vi.fn(),
+        isTTY: false,
+      } as unknown as FlowDeps;
+      await tasteCommand(
+        ["export", "--days", "10", "--out", "d1-export.jsonl"],
+        d1Api,
+        deps,
+        defineConfig({}),
+      );
+      const rows = (await readFile(path.join(dir, "d1-export.jsonl"), "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as EvalDayRecord);
+      expect(rows).toHaveLength(1);
+      // Legacy tiered: false day must NOT export synthetic triageTier
+      expect(rows[0]!.candidates.every((c) => c.triageTier === null)).toBe(
+        true,
+      );
+      const l1 = rows[0]!.labels.find((l) => l.paperId === "pap_e1");
+      const l2 = rows[0]!.labels.find((l) => l.paperId === "pap_e2");
+      expect(l1?.relevance).toBe(2);
+      expect(l2).toMatchObject({
+        relevance: 0,
+        skipped: true,
+        reasonTag: "off_topic",
+      });
+    } finally {
+      await h.close();
       await rm(dir, { recursive: true, force: true });
     }
   });

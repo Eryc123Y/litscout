@@ -480,6 +480,23 @@ it("walks Tier 1 -> Expand Tier 2 Explore -> Collapsed Tier 3 rescue, sends reas
       isExploration: false,
     }),
   );
+  // TriageCard shows rescue ReasonChipBar immediately after rescuing from Tier 3
+  const rescueChipBar = await within(card).findByRole("region", {
+    name: "Optional decision reason",
+  });
+  fireEvent.click(
+    within(rescueChipBar).getByRole("button", { name: "Key method" }),
+  );
+  await waitFor(() =>
+    expect(decisions(calls)).toContainEqual({
+      paperId: "pap_b",
+      kind: "save",
+      source: "triage",
+      triageTier: "tier3",
+      reasonTag: "key_method",
+      isExploration: false,
+    }),
+  );
 
   // Start Tier 1 triage, skip pap_c, click optional reason chip "Off-topic", then Expand Tier 2
   fireEvent.click(
@@ -510,4 +527,64 @@ it("walks Tier 1 -> Expand Tier 2 Explore -> Collapsed Tier 3 rescue, sends reas
   );
   await screen.findByText(/Tier 2 · 2 of /);
   expect(screen.getAllByText("Explore").length).toBeGreaterThanOrEqual(1);
+});
+
+it("preserves flat legacy mode when tiered is false even if rows carry tier", async () => {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      const path = new URL(url, "https://local").pathname.replace(
+        "/api/v1",
+        "",
+      );
+      if (path.endsWith("/triage"))
+        return json({
+          day,
+          items: queue.map((row, idx) => ({
+            ...row,
+            tier: idx === 0 ? "tier1" : "tier3",
+          })),
+          toRead: 2,
+          tiered: false,
+        });
+      if (path.endsWith("/digest")) return json(null);
+      if (/\/papers\//.test(path))
+        return json(papers.find((p) => path.endsWith(p.paperId)) ?? null);
+      if (/\/days\/\d{4}-\d\d-\d\d$/.test(path))
+        return json({
+          day,
+          status: "final",
+          counts: {
+            total: 4,
+            summarised: 4,
+            shortlisted: 4,
+            arxiv: 4,
+            venues: 0,
+            topics: { Vision: 4 },
+            sources: { arxiv: 4 },
+            venueCounts: {},
+          },
+          items: papers,
+          nextCursor: null,
+        });
+      return json(null);
+    }),
+  );
+
+  mount();
+  const card = await screen.findByRole("region", { name: "Triage queue" });
+  expect(
+    within(card).queryByRole("button", { name: /Expand Tier 2/ }),
+  ).toBeNull();
+  expect(
+    within(card).queryByRole("button", { name: /Show collapsed queue/ }),
+  ).toBeNull();
+  fireEvent.click(within(card).getByRole("button", { name: "Start triage" }));
+  await screen.findByRole("toolbar", { name: "Triage decision" });
+  expect(screen.getByText("Triage · 1 of 3")).toBeTruthy();
 });

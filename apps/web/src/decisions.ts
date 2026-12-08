@@ -181,6 +181,13 @@ async function sendDecision(
 }
 
 let inFlight: Promise<unknown> = Promise.resolve();
+/** Enqueue a decision or telemetry mutation so requests execute strictly in order. */
+export function enqueueDecision<T>(fn: () => Promise<T>): Promise<T> {
+  const sent = inFlight.catch(() => undefined).then(fn);
+  inFlight = sent;
+  return sent;
+}
+
 /** Decide about a paper: the lists show it at once, and the paper's own
  * reading state follows the server's answer. */
 export function useDecide(source: "feed" | "web" | "triage" = "feed") {
@@ -192,21 +199,16 @@ export function useDecide(source: "feed" | "web" | "triage" = "feed") {
       triageTier,
       reasonTag,
       isExploration,
-    }: DecideInput) => {
+    }: DecideInput) =>
       // One at a time and in order: an undo pressed right after a decision
       // must find that decision already stored.
-      const sent = inFlight
-        .catch(() => undefined)
-        .then(() =>
-          sendDecision(paperId, to, source, {
-            triageTier,
-            reasonTag,
-            isExploration,
-          }),
-        );
-      inFlight = sent;
-      return sent;
-    },
+      enqueueDecision(() =>
+        sendDecision(paperId, to, source, {
+          triageTier,
+          reasonTag,
+          isExploration,
+        }),
+      ),
     onMutate: async ({ paperId, to }) => {
       // A list read already under way would bring the old state back.
       await Promise.all(

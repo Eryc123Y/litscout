@@ -391,6 +391,7 @@ export async function editLibraryItem(
   ifRev: number,
   now: string,
   input: z.output<typeof editLibraryInput> | null,
+  transitionContext?: { day?: string; source?: string },
 ) {
   const prev =
     input?.status === "saved" || input?.status === "to_read"
@@ -411,9 +412,11 @@ export async function editLibraryItem(
     (item.status === "saved" || item.status === "to_read") &&
     prev.status !== item.status
   ) {
+    const transitionDay = transitionContext?.day ?? now.slice(0, 10);
+    const transitionSource = transitionContext?.source ?? "web";
     await atomic(db, [
       sql`INSERT INTO events(id,user_id,paper_id,kind,day,source,meta,at)
-        VALUES (${`evt_${ulid()}`},${OWNER},${paperId},'library_transition',${now.slice(0, 10)},'web',${JSON.stringify({ from: prev.status, to: item.status })},${now})`,
+        VALUES (${`evt_${ulid()}`},${OWNER},${paperId},'library_transition',${transitionDay},${transitionSource},${JSON.stringify({ from: prev.status, to: item.status })},${now})`,
     ]);
   }
   return item ? { item } : { current: await libraryItem(db, paperId) };

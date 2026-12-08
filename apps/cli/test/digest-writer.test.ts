@@ -2054,4 +2054,18 @@ describe("preference memory, anchor examples, and tiered triagePlan", () => {
     ).rejects.toThrow(/triagePlan tier1 names a paper outside this day/);
     expect(hBad.agent).toHaveBeenCalledTimes(2);
   });
+
+  it("handles missing preferenceProfile ENOENT gracefully with a warning", async () => {
+    const { readPreferenceProfile } = await import("../src/digest-research");
+    const warn = vi.fn();
+    const res = await readPreferenceProfile(
+      "nonexistent-preference-profile.md",
+      process.cwd(),
+      warn,
+    );
+    expect(res).toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining("Preference profile not found"),
+    );
+  });
 });

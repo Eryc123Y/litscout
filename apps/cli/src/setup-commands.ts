@@ -258,17 +258,15 @@ async function dispatch(
     return result;
   }
   if (command === "taste") {
-    if (rest[0] === "eval") {
+    const offlineReflect = rest[0] === "reflect" && rest.includes("--dataset");
+    if (rest[0] === "eval" || offlineReflect) {
+      const loaded = await commandConfig(deps, explicit).catch(() => undefined);
       return {
         data: await tasteCommand(
           rest,
           undefined,
-          deps,
-          (
-            await commandConfig(deps, explicit).catch(() => ({
-              config: undefined,
-            }))
-          ).config ?? (await import("@litscout/core")).defineConfig({}),
+          loaded ? { ...deps, configDir: path.dirname(loaded.file) } : deps,
+          loaded?.config ?? (await import("@litscout/core")).defineConfig({}),
         ),
       };
     }

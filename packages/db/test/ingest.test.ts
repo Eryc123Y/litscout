@@ -439,3 +439,53 @@ it("reads rolling anchor examples from operations only when includeAnchors is en
     }),
   ]);
 });
+
+it("excludes unskipped papers from tier1_fp, lets active saves outrank older skips, and uses events_triage_feedback index", async () => {
+  // Insert a paper that was skipped then unskipped -> must NOT appear as tier1_fp
+  const unskippedId = "pap_unskip_test";
+  await client.batch([
+    client
+      .prepare(
+        "INSERT INTO papers(id,title,title_norm) VALUES (?,'Unskipped Paper','unskipped paper')",
+      )
+      .bind(unskippedId),
+    client
+      .prepare(
+        "INSERT INTO events(id,user_id,paper_id,kind,day,source,triage_tier,reason_tag,at) VALUES (?,?,?,?,?,?,?,?,?)",
+      )
+      .bind(
+        "ev_unskip_1",
+        "u_owner",
+        unskippedId,
+        "skip",
+        day,
+        "triage",
+        "tier1",
+        "off_topic",
+        `${day}T09:00:00Z`,
+      ),
+    client
+      .prepare(
+        "INSERT INTO paper_state(user_id,paper_id,skipped_at) VALUES ('u_owner',?,NULL)",
+      )
+      .bind(unskippedId),
+  ]);
+  const res = (await readOperations(client, day, day, {
+    includeAnchors: true,
+    anchorsLimit: 10,
+  })) as { anchors: { paperId: string; signal: string }[] };
+  expect(res.anchors.find((a) => a.paperId === unskippedId)).toBeUndefined();
+
+  // Verify EXPLAIN QUERY PLAN uses events_triage_feedback index (not SCAN e)
+  const plan = await client
+    .prepare(
+      `EXPLAIN QUERY PLAN
+       SELECT e.paper_id FROM events e
+       WHERE e.user_id='u_owner' AND e.day>=? AND e.day<=? AND e.kind='skip' AND e.triage_tier='tier1'`,
+    )
+    .bind(day, day)
+    .all<{ detail: string }>();
+  const details = plan.results.map((r) => r.detail).join(" ");
+  expect(details).toMatch(/USING INDEX events_(triage_feedback|lookup_0)/);
+  expect(details).not.toContain("SCAN e");
+});

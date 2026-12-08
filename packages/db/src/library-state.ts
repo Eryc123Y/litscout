@@ -80,7 +80,9 @@ export async function recordEvent(
               AND paper_id=${paperId} AND deleted_at IS NULL AND skipped_at IS NOT NULL)<>${skip}
             AND (${skip}=0 OR NOT EXISTS(SELECT 1 FROM library_items WHERE user_id=${OWNER}
               AND paper_id=${paperId} AND deleted_at IS NULL AND status<>'to_read'))`
-          : sql`1=1`;
+          : kind === "save" && telemetry?.reasonTag
+            ? sql`NOT EXISTS(SELECT 1 FROM events WHERE user_id=${OWNER} AND paper_id=${paperId} AND kind='save')`
+            : sql`1=1`;
   const metaJson =
     telemetry?.isExploration !== undefined
       ? JSON.stringify({ isExploration: telemetry.isExploration })
@@ -90,10 +92,10 @@ export async function recordEvent(
     WHERE ${livePaper(paperId)} AND ${changes}`;
   await atomic(db, [
     event,
-    ...(kind === "skip" && telemetry?.reasonTag
+    ...((kind === "skip" || kind === "save") && telemetry?.reasonTag
       ? [
           sql`UPDATE events SET reason_tag=${telemetry.reasonTag}
-            WHERE id=(SELECT id FROM events WHERE user_id=${OWNER} AND paper_id=${paperId} AND kind='skip' ORDER BY at DESC, id DESC LIMIT 1)
+            WHERE id=(SELECT id FROM events WHERE user_id=${OWNER} AND paper_id=${paperId} AND kind=${kind} ORDER BY at DESC, id DESC LIMIT 1)
               AND reason_tag IS NULL AND NOT EXISTS(SELECT 1 FROM events WHERE id=${id})`,
         ]
       : []),

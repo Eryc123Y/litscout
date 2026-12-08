@@ -4,6 +4,10 @@ import { z } from "zod";
 import type { LitScoutConfig } from "@litscout/core";
 import type { FeedApi } from "@litscout/pipeline/api";
 import { loadFullFeed } from "@litscout/pipeline/read-client";
+import {
+  statePageSchema,
+  type ReadingState,
+} from "@litscout/pipeline/library-contracts";
 import { triageQueueSchema } from "@litscout/pipeline/web-contracts";
 import {
   checkRegressionGate,
@@ -20,7 +24,13 @@ import { readPreferenceProfile } from "./digest-research";
 export type TasteOptions =
   | { action: "export"; days: number; out: string }
   | { action: "eval"; dataset: string; out?: string }
-  | { action: "reflect"; days: number; dataset?: string; out?: string };
+  | {
+      action: "reflect";
+      days: number;
+      dataset?: string;
+      candidateDataset?: string;
+      out?: string;
+    };
 
 function flagValue(args: readonly string[], name: string): string | undefined {
   const idx = args.indexOf(name);
@@ -51,8 +61,9 @@ export function tasteOptions(args: readonly string[]): TasteOptions {
     const daysRaw = flagValue(rest, "--days") ?? "7";
     const days = z.coerce.number().int().min(1).max(90).parse(daysRaw);
     const dataset = flagValue(rest, "--dataset");
+    const candidateDataset = flagValue(rest, "--candidate-dataset");
     const out = flagValue(rest, "--out");
-    return { action: "reflect", days, dataset, out };
+    return { action: "reflect", days, dataset, candidateDataset, out };
   }
   throw new UsageError("Use taste <export|eval|reflect> [options]");
 }
@@ -64,46 +75,107 @@ const dayListSchema = z.array(
   }),
 );
 
-function relevanceOf(readingState?: {
-  library?: string | null;
+const opsAnchorsSchema = z
+  .object({
+    anchors: z
+      .array(
+        z.object({
+          paperId: z.string(),
+          reasonTag: z.string().nullable().optional(),
+        }),
+      )
+      .default([]),
+  })
+  .default({ anchors: [] });
+
+function relevanceOf(state?: {
+  libraryStatus?: string | null;
   rating?: string | null;
 }): 0 | 1 | 2 {
   if (
-    readingState?.library === "to_read" ||
-    readingState?.library === "reading" ||
-    readingState?.library === "read" ||
-    readingState?.rating === "up"
+    state?.libraryStatus === "to_read" ||
+    state?.libraryStatus === "reading" ||
+    state?.libraryStatus === "read" ||
+    state?.rating === "up"
   ) {
     return 2;
   }
-  if (readingState?.library === "saved") return 1;
+  if (state?.libraryStatus === "saved") return 1;
   return 0;
+}
+
+async function listRecentActiveDays(api: FeedApi, daysCount: number) {
+  const collected: string[] = [];
+  let before: string | undefined;
+  for (let page = 0; page < 10 && collected.length < daysCount; page++) {
+    const route = before
+      ? `/feed/days?limit=100&before=${encodeURIComponent(before)}`
+      : "/feed/days?limit=100";
+    const batch = dayListSchema.parse(await api.get(route));
+    if (!batch.length) break;
+    for (const d of batch) {
+      if (!["pending", "empty"].includes(d.status)) {
+        collected.push(d.day);
+        if (collected.length >= daysCount) break;
+      }
+    }
+    if (batch.length < 100) break;
+    before = batch.at(-1)!.day;
+  }
+  return collected.sort();
+}
+
+async function fetchDayStates(
+  api: FeedApi,
+  day: string,
+): Promise<Map<string, ReadingState>> {
+  const byPaper = new Map<string, ReadingState>();
+  let after: string | undefined;
+  for (;;) {
+    const route = after
+      ? `/state?day=${day}&limit=100&after=${encodeURIComponent(after)}`
+      : `/state?day=${day}&limit=100`;
+    const page = statePageSchema.parse(await api.get(route));
+    for (const item of page.items) byPaper.set(item.paperId, item);
+    if (!page.nextCursor) break;
+    after = page.nextCursor;
+  }
+  return byPaper;
 }
 
 async function exportDatasetDays(
   api: FeedApi,
   daysCount: number,
 ): Promise<EvalDayRecord[]> {
-  const list = dayListSchema.parse(await api.get("/feed/days?limit=100"));
-  const targets = list
-    .filter((d) => !["pending", "empty"].includes(d.status))
-    .slice(0, daysCount)
-    .map((d) => d.day)
-    .sort();
+  const targets = await listRecentActiveDays(api, daysCount);
 
   const records: EvalDayRecord[] = [];
   for (const day of targets) {
-    const [feed, triageRaw] = await Promise.all([
+    const [feed, triageRaw, stateByPaper, opsRaw] = await Promise.all([
       loadFullFeed(api, day),
       api.get(`/feed/days/${day}/triage`).catch(() => null),
+      fetchDayStates(api, day).catch(() => new Map<string, ReadingState>()),
+      api
+        .get(
+          `/operations?from=${day}&to=${day}&includeAnchors=1&anchorsLimit=100`,
+        )
+        .catch(() => null),
     ]);
     const triage = triageRaw ? triageQueueSchema.safeParse(triageRaw) : null;
+    const isTiered = Boolean(triage?.success && triage.data.tiered);
     const triageMap = new Map(
       (triage?.success ? triage.data.items : []).map((item, idx) => [
         item.paperId,
         { item, idx },
       ]),
     );
+    const reasonTags = new Map<string, string | null>();
+    const ops = opsAnchorsSchema.safeParse(opsRaw);
+    if (ops.success) {
+      for (const a of ops.data.anchors) {
+        if (a.reasonTag) reasonTags.set(a.paperId, a.reasonTag);
+      }
+    }
 
     const candidates = feed.items.map((item, rankSort) => {
       const t = triageMap.get(item.paperId);
@@ -124,22 +196,16 @@ async function exportDatasetDays(
         inRadar: t?.item.reason === "radar",
         inPick: t?.item.reason === "pick",
         rankSort,
-        triageTier: t?.item.tier ?? null,
-        triageOrder: t ? t.idx : null,
+        triageTier: isTiered ? (t?.item.tier ?? null) : null,
+        triageOrder: isTiered && t ? t.idx : null,
       };
     });
 
-    const feedReadingStateSchema = z
-      .object({
-        library: z.string().nullable().optional(),
-        rating: z.string().nullable().optional(),
-        skippedAt: z.string().nullable().optional(),
-      })
-      .optional();
-
     const labels: EvalLabel[] = feed.items.map((item) => {
-      const state = feedReadingStateSchema.safeParse(item.readingState).data;
-      const tier = triageMap.get(item.paperId)?.item.tier;
+      const state = stateByPaper.get(item.paperId);
+      const tier = isTiered
+        ? triageMap.get(item.paperId)?.item.tier
+        : undefined;
       const rel = relevanceOf(state);
       const skipped = Boolean(state?.skippedAt);
       return {
@@ -148,7 +214,7 @@ async function exportDatasetDays(
         skipped,
         rescuedFromTier3: tier === "tier3" && rel >= 1,
         skippedFromTier1: tier === "tier1" && skipped,
-        reasonTag: null,
+        reasonTag: reasonTags.get(item.paperId) ?? null,
       };
     });
 
@@ -201,6 +267,8 @@ function buildReflectProposals(
     }
   }
 
+  if (fpIds.length === 0 && fnIds.length === 0) return [];
+
   const topTopic = (counts: Map<string, number>, fallback: string) =>
     [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? fallback;
 
@@ -208,8 +276,9 @@ function buildReflectProposals(
   const fnTopic = topTopic(fnTopics, "core methods");
   const baseLine = currentProfileBody.split("\n")[0] || "# Preference Profile";
 
-  const proposals: ReflectProposal[] = [
-    {
+  const proposals: ReflectProposal[] = [];
+  if (fpIds.length > 0) {
+    proposals.push({
       id: "prop-demote-fp",
       title: `Tighten Tier-1 exclusion for ${fpTopic}`,
       evidencePaperIds: fpIds.slice(0, 5),
@@ -220,8 +289,10 @@ function buildReflectProposals(
         ` ${baseLine}`,
         `+- Demote ${fpTopic} unless accompanied by reproducible code or direct baseline comparisons.`,
       ].join("\n"),
-    },
-    {
+    });
+  }
+  if (fnIds.length > 0) {
+    proposals.push({
       id: "prop-boost-fn",
       title: `Boost Tier-3 rescued signals for ${fnTopic}`,
       evidencePaperIds: fnIds.slice(0, 5),
@@ -230,10 +301,10 @@ function buildReflectProposals(
         "+++ b/preference-profile.md",
         "@@ -1,1 +1,2 @@",
         ` ${baseLine}`,
-        `++ Promote ${fnTopic} candidates rescued from Tier 3 into Tier 1/2 consideration.`,
+        `+ Promote ${fnTopic} candidates rescued from Tier 3 into Tier 1/2 consideration.`,
       ].join("\n"),
-    },
-  ];
+    });
+  }
   return proposals;
 }
 
@@ -289,12 +360,24 @@ export async function tasteCommand(
 
   const proposals = buildReflectProposals(recent, profile?.body ?? "");
   const benchmark = runThreeWayBenchmark(days);
-  const gate = checkRegressionGate(
-    benchmark.candidateC,
-    benchmark.candidateC,
-    benchmark.baselineA,
-    benchmark.baselineB,
-  );
+  const candidateBench = options.candidateDataset
+    ? runThreeWayBenchmark(
+        await readEvalDataset(path.resolve(deps.cwd, options.candidateDataset)),
+      )
+    : undefined;
+  const gate = candidateBench
+    ? checkRegressionGate(
+        benchmark.candidateC,
+        candidateBench.candidateC,
+        benchmark.baselineA,
+        benchmark.baselineB,
+      )
+    : null;
+  const gateStatus = gate
+    ? gate.passed
+      ? "passed"
+      : "failed"
+    : "pending_candidate_eval";
   const tier1FalsePositives = recent.reduce(
     (sum, d) => sum + d.labels.filter((l) => l.skippedFromTier1).length,
     0,
@@ -310,8 +393,12 @@ export async function tasteCommand(
     tier1FalsePositives,
     tier3Rescues,
     proposals,
+    ...(proposals.length === 0
+      ? { note: "No Tier-1 false positives or Tier-3 rescues in window." }
+      : {}),
     benchmark,
     gate,
+    gateStatus,
     autoApplied: false,
   };
   if (options.out) {

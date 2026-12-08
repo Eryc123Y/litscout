@@ -50,7 +50,9 @@ export async function readTriageQueue(
   const digest = storedDigest.safeParse(stored ?? {});
   const radar = (digest.data?.radar ?? []).map((item) => item.paperId);
   const picks = digest.data?.picks ?? [];
-  const chosen = JSON.stringify([...new Set([...radar, ...picks])]);
+  const planItems = digest.data?.triagePlan.items ?? [];
+  const planIds = planItems.map((item) => item.paperId);
+  const chosen = JSON.stringify([...new Set([...planIds, ...radar, ...picks])]);
   const [rows, waiting] = await Promise.all([
     db
       .prepare(
@@ -99,7 +101,6 @@ export async function readTriageQueue(
     .map(({ paper }) => paper)
     .slice(0, triageQueueMax);
 
-  const planItems = digest.data?.triagePlan.items ?? [];
   const preferenceVersion =
     digest.data?.triagePlan.preferenceVersion ??
     digest.data?.preferenceVersion ??
@@ -146,21 +147,11 @@ export async function readTriageQueue(
     };
   }
 
-  // Deterministic fallback when triagePlan is empty or missing.
-  const items = baseItems.map((paper, index) => ({
-    ...paper,
-    tier:
-      index < 5
-        ? ("tier1" as const)
-        : index < 10
-          ? ("tier2" as const)
-          : ("tier3" as const),
-    isExploration: false,
-    rationale: null,
-  }));
+  // Deterministic fallback when triagePlan is empty or missing: omit tier so
+  // legacy days preserve flat pre-PR behavior.
   return {
     day,
-    items,
+    items: baseItems,
     toRead: waiting?.n ?? 0,
     preferenceVersion,
     tiered: false,

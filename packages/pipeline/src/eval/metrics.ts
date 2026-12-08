@@ -111,7 +111,15 @@ export function evaluateRankings(
     const ranked = byDay.get(day.day);
     if (!ranked) continue;
     const labels = new Map(day.labels.map((l) => [l.paperId, l]));
-    if (labels.size > 0) labeledDays++;
+    const hasDecision = day.labels.some(
+      (l) =>
+        l.relevance > 0 ||
+        l.skipped ||
+        l.skippedFromTier1 ||
+        l.rescuedFromTier3,
+    );
+    if (!hasDecision) continue;
+    labeledDays++;
 
     const rec5 = recallAtK(ranked.rankedIds, labels, 5, 1);
     const rec10 = recallAtK(ranked.rankedIds, labels, 10, 1);
@@ -126,9 +134,18 @@ export function evaluateRankings(
     p5.push(precisionAtK(ranked.rankedIds, labels, 5, 1));
     p10.push(precisionAtK(ranked.rankedIds, labels, 10, 1));
 
+    const rankIndex = new Map(ranked.rankedIds.map((id, i) => [id, i]));
     for (const candidate of day.candidates) {
+      const idx = rankIndex.get(candidate.paperId);
       const tier =
-        ranked.tierByPaper?.get(candidate.paperId) ?? candidate.triageTier;
+        ranked.tierByPaper?.get(candidate.paperId) ??
+        (idx === undefined
+          ? undefined
+          : idx < 5
+            ? "tier1"
+            : idx < 10
+              ? "tier2"
+              : "tier3");
       const label = labels.get(candidate.paperId);
       if (tier === "tier1") {
         tier1Total++;

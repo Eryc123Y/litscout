@@ -17,7 +17,19 @@ export async function readPreferenceProfile(
   warn?: (message: string) => void,
 ): Promise<{ version: string; body: string } | undefined> {
   if (!file) return undefined;
-  const raw = await readFile(path.resolve(base, file), "utf8");
+  const resolved = path.resolve(base, file);
+  let raw: string;
+  try {
+    raw = await readFile(resolved, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      warn?.(
+        `Preference profile not found at ${resolved}; continuing without it.`,
+      );
+      return undefined;
+    }
+    throw error;
+  }
   const version = createHash("sha256").update(raw).digest("hex").slice(0, 12);
   if (raw.length > preferenceProfileMaxChars) {
     warn?.(
