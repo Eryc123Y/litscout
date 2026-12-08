@@ -117,6 +117,11 @@ libraryApi.post("/library", async (c) => {
     userDay(c.env, now),
     now.toISOString(),
     v.status,
+    {
+      triageTier: v.triageTier,
+      reasonTag: v.reasonTag,
+      isExploration: v.isExploration,
+    },
   );
   return item ? ok(c, item) : missing(c);
 });
@@ -167,6 +172,11 @@ libraryApi.post("/events", async (c) => {
     v.day ?? userDay(c.env, now),
     now.toISOString(),
     v.source,
+    {
+      triageTier: v.triageTier,
+      reasonTag: v.reasonTag,
+      isExploration: v.isExploration,
+    },
   );
   return state ? ok(c, state) : missing(c);
 });

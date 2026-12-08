@@ -14,10 +14,24 @@ import { readDigest } from "./feed-read";
 /** More than a morning's triage; a day's queue has stayed well under it. */
 export const triageQueueMax = 120;
 
+const storedTriageItem = z.object({
+  paperId: z.string(),
+  tier: z.enum(["tier1", "tier2", "tier3"]),
+  isExploration: z.boolean().catch(false),
+  rationale: z.string().nullable().catch(null),
+});
 const storedDigest = z.object({
   picks: z.array(z.string()).catch([]),
   radar: z.array(z.object({ paperId: z.string() })).catch([]),
+  triagePlan: z
+    .object({
+      preferenceVersion: z.string().nullable().catch(null),
+      items: z.array(storedTriageItem).catch([]),
+    })
+    .catch({ preferenceVersion: null, items: [] }),
+  preferenceVersion: z.string().nullable().catch(null),
 });
+const tierRank = { tier1: 0, tier2: 1, tier3: 2 } as const;
 
 /**
  * The day's papers worth a decision: the brief's radar items and picks, then
@@ -75,7 +89,7 @@ export async function readTriageQueue(
     });
   }
   // Radar first, then the picks in the brief's order, then code by rank.
-  const items = [...byPaper.values()]
+  const baseItems = [...byPaper.values()]
     .map((paper, rank) => ({ paper, rank }))
     .sort(
       (a, b) =>
@@ -84,5 +98,71 @@ export async function readTriageQueue(
     )
     .map(({ paper }) => paper)
     .slice(0, triageQueueMax);
-  return { day, items, toRead: waiting?.n ?? 0 };
+
+  const planItems = digest.data?.triagePlan.items ?? [];
+  const preferenceVersion =
+    digest.data?.triagePlan.preferenceVersion ??
+    digest.data?.preferenceVersion ??
+    null;
+
+  if (planItems.length > 0) {
+    const planByPaper = new Map<
+      string,
+      z.output<typeof storedTriageItem> & { planIndex: number }
+    >();
+    planItems.forEach((item, planIndex) => {
+      const prev = planByPaper.get(item.paperId);
+      if (!prev || tierRank[item.tier] < tierRank[prev.tier]) {
+        planByPaper.set(item.paperId, { ...item, planIndex });
+      }
+    });
+    const items = baseItems
+      .map((paper, baseRank) => ({
+        paper,
+        baseRank,
+        plan: planByPaper.get(paper.paperId),
+      }))
+      .sort((a, b) => {
+        const tierA = a.plan ? tierRank[a.plan.tier] : 2;
+        const tierB = b.plan ? tierRank[b.plan.tier] : 2;
+        if (tierA !== tierB) return tierA - tierB;
+        if (a.plan && b.plan) return a.plan.planIndex - b.plan.planIndex;
+        if (a.plan) return -1;
+        if (b.plan) return 1;
+        return a.baseRank - b.baseRank;
+      })
+      .map(({ paper, plan }) => ({
+        ...paper,
+        tier: plan?.tier ?? ("tier3" as const),
+        isExploration: plan?.tier === "tier2" ? plan.isExploration : false,
+        rationale: plan?.rationale ?? null,
+      }));
+    return {
+      day,
+      items,
+      toRead: waiting?.n ?? 0,
+      preferenceVersion,
+      tiered: true,
+    };
+  }
+
+  // Deterministic fallback when triagePlan is empty or missing.
+  const items = baseItems.map((paper, index) => ({
+    ...paper,
+    tier:
+      index < 5
+        ? ("tier1" as const)
+        : index < 10
+          ? ("tier2" as const)
+          : ("tier3" as const),
+    isExploration: false,
+    rationale: null,
+  }));
+  return {
+    day,
+    items,
+    toRead: waiting?.n ?? 0,
+    preferenceVersion,
+    tiered: false,
+  };
 }

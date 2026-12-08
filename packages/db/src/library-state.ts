@@ -8,7 +8,7 @@ import type {
   ReadingState,
 } from "@litscout/pipeline/library-contracts";
 import { atomic, rows, type Database } from "./database";
-import { OWNER, livePaper } from "./library";
+import { OWNER, livePaper, type TriageTelemetry } from "./library";
 
 export async function readState(
   db: Database,
@@ -45,6 +45,7 @@ export async function recordEvent(
   day: string,
   now: string,
   source: string,
+  telemetry?: TriageTelemetry,
 ) {
   const id = `evt_${ulid()}`;
   const isRead = kind === "open";
@@ -80,11 +81,22 @@ export async function recordEvent(
             AND (${skip}=0 OR NOT EXISTS(SELECT 1 FROM library_items WHERE user_id=${OWNER}
               AND paper_id=${paperId} AND deleted_at IS NULL AND status<>'to_read'))`
           : sql`1=1`;
-  const event = sql`INSERT INTO events(id,user_id,paper_id,kind,day,source,at)
-    SELECT ${id},${OWNER},${paperId},${kind},${day},${source},${now}
+  const metaJson =
+    telemetry?.isExploration !== undefined
+      ? JSON.stringify({ isExploration: telemetry.isExploration })
+      : null;
+  const event = sql`INSERT INTO events(id,user_id,paper_id,kind,day,source,triage_tier,reason_tag,meta,at)
+    SELECT ${id},${OWNER},${paperId},${kind},${day},${source},${telemetry?.triageTier ?? null},${telemetry?.reasonTag ?? null},${metaJson},${now}
     WHERE ${livePaper(paperId)} AND ${changes}`;
   await atomic(db, [
     event,
+    ...(kind === "skip" && telemetry?.reasonTag
+      ? [
+          sql`UPDATE events SET reason_tag=${telemetry.reasonTag}
+            WHERE id=(SELECT id FROM events WHERE user_id=${OWNER} AND paper_id=${paperId} AND kind='skip' ORDER BY at DESC, id DESC LIMIT 1)
+              AND reason_tag IS NULL AND NOT EXISTS(SELECT 1 FROM events WHERE id=${id})`,
+        ]
+      : []),
     ...(isRead || starred !== null || rating !== null || skip !== null
       ? [
           sql`INSERT INTO paper_state(user_id,paper_id,read_at,starred,rating,skipped_at,updated_at)

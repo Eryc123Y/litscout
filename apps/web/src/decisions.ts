@@ -113,25 +113,46 @@ const expected =
     };
   };
 
+export type TriageTier = "tier1" | "tier2" | "tier3";
+export type DecideInput = {
+  paperId: string;
+  to: Decision;
+  triageTier?: TriageTier;
+  reasonTag?: string;
+  isExploration?: boolean;
+};
+
 /** Sends one decision. "none" takes the paper back to undecided: out of
  * To read or Saved, and no longer skipped. */
 async function sendDecision(
   paperId: string,
   next: Decision,
   source: string,
+  telemetry?: Omit<DecideInput, "paperId" | "to">,
 ): Promise<ReadingState | undefined> {
+  const extra = {
+    ...(telemetry?.triageTier !== undefined
+      ? { triageTier: telemetry.triageTier }
+      : {}),
+    ...(telemetry?.reasonTag !== undefined
+      ? { reasonTag: telemetry.reasonTag }
+      : {}),
+    ...(telemetry?.isExploration !== undefined
+      ? { isExploration: telemetry.isExploration }
+      : {}),
+  };
   if (next === "skipped")
     return apiMutation(
       "/events",
       "POST",
-      { paperId, kind: "skip", source },
+      { paperId, kind: "skip", source, ...extra },
       readingStateSchema,
     );
   if (next === "to_read" || next === "saved") {
     await apiMutation(
       "/library",
       "POST",
-      { paperId, source, status: next },
+      { paperId, source, status: next, ...extra },
       libraryItemSchema,
     );
     return readState(paperId);
@@ -162,15 +183,27 @@ async function sendDecision(
 let inFlight: Promise<unknown> = Promise.resolve();
 /** Decide about a paper: the lists show it at once, and the paper's own
  * reading state follows the server's answer. */
-export function useDecide(source: "feed" | "web" = "feed") {
+export function useDecide(source: "feed" | "web" | "triage" = "feed") {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: ({ paperId, to }: { paperId: string; to: Decision }) => {
+    mutationFn: ({
+      paperId,
+      to,
+      triageTier,
+      reasonTag,
+      isExploration,
+    }: DecideInput) => {
       // One at a time and in order: an undo pressed right after a decision
       // must find that decision already stored.
       const sent = inFlight
         .catch(() => undefined)
-        .then(() => sendDecision(paperId, to, source));
+        .then(() =>
+          sendDecision(paperId, to, source, {
+            triageTier,
+            reasonTag,
+            isExploration,
+          }),
+        );
       inFlight = sent;
       return sent;
     },

@@ -449,7 +449,7 @@ const PaperRow = memo(function PaperRow({
   ListProps,
   "language" | "topics" | "onOpen" | "onIntent" | "keywordOnly" | "compact"
 > & {
-  paper: ListPaper;
+  paper: ListPaper & { isExploration?: boolean };
   selected: boolean;
   mark?: BriefMark;
 }) {
@@ -480,6 +480,7 @@ const PaperRow = memo(function PaperRow({
           {mark === "radar" ? "Radar" : "Brief pick"}
         </Badge>
       )}
+      {paper.isExploration && <Badge variant="outline">Explore</Badge>}
       {hasCode && <Badge variant="outline">Code</Badge>}
       {decision !== "none" && (
         <Badge variant={decision === "skipped" ? "outline" : "default"}>

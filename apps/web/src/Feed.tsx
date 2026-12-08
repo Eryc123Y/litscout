@@ -209,6 +209,12 @@ function ReadingWorkspace({
   query: ReturnType<typeof useFeed>;
 }) {
   const phone = usePhoneLayout();
+  const keywordOnly = instance.keywordOnly === true;
+  const digest = useDigest(
+    feed.day,
+    isPublic || keywordOnly,
+    instance.language,
+  );
   const triage = useTriage(feed.day, !isPublic);
   // In triage the list is the queue, and the reader walks it.
   const shownFeed = useMemo(
@@ -221,15 +227,19 @@ function ReadingWorkspace({
     ? triage.rows.findIndex((row) => reader.id && matchesPaper(row, reader.id))
     : -1;
   const triagePaper = triage.rows[triageAt];
-  const marks = useMemo(
-    () =>
-      new Map<string, BriefMark>(
-        triage.all.flatMap((row) =>
-          row.reason === "code" ? [] : [[row.paperId, row.reason]],
-        ),
+  const marks = useMemo(() => {
+    if (digest.data) {
+      const map = new Map<string, BriefMark>();
+      for (const pick of digest.data.picks) map.set(pick.paperId, "pick");
+      for (const hit of digest.data.radar) map.set(hit.paperId, "radar");
+      return map;
+    }
+    return new Map<string, BriefMark>(
+      triage.all.flatMap((row) =>
+        row.reason === "code" ? [] : [[row.paperId, row.reason]],
       ),
-    [triage.all],
-  );
+    );
+  }, [digest.data, triage.all]);
   const [density, setDensity] = useState(readDensity);
   const compactRows =
     density === "compact" ||
@@ -312,12 +322,6 @@ function ReadingWorkspace({
         ?.querySelector('[aria-label="Paper list"] [aria-current="true"]')
         ?.scrollIntoView?.({ block: "nearest" });
   }, [phone, phoneReading, reader.id]);
-  const keywordOnly = instance.keywordOnly === true;
-  const digest = useDigest(
-    feed.day,
-    isPublic || keywordOnly,
-    instance.language,
-  );
   // Stable between renders, so the list's rows are not redrawn for nothing.
   const topicsKey = [
     ...new Set([...instance.topics, ...Object.keys(feed.counts.topics)]),
@@ -505,6 +509,9 @@ function ReadingWorkspace({
       total={triage.rows.length}
       onDecide={decideOpen}
       onUndo={triage.canUndo ? undoDecision : undefined}
+      chipPrompt={triage.chipPrompt}
+      onTagReason={triage.tagReason}
+      onDismissChip={triage.dismissChip}
     />
   ) : null;
   const triageSummary = (
