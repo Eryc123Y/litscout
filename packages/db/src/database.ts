@@ -19,6 +19,7 @@ const jsonFields = new Set([
   "content",
   "picks",
   "radar",
+  "triage_plan",
   "stats",
   "scopes",
   "tags",

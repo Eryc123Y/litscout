@@ -18,6 +18,9 @@ it("validates the neutral template and every documented default", () => {
     suggestionsPerDay: 3,
     ratingsLookbackDays: 28,
     briefFiles: [],
+    anchorExamplesLimit: 30,
+    triageTier1Max: 5,
+    triageTier2Max: 5,
   });
   expect(config.instance).toMatchObject({
     name: "LitScout",
@@ -40,6 +43,27 @@ it("validates the neutral template and every documented default", () => {
   expect(
     defineConfig({ instance: { publicFeed: true } }).instance.publicFeed,
   ).toBe(true);
+});
+it("validates triage tier and preference profile digest settings", () => {
+  const config = defineConfig({
+    digest: {
+      preferenceProfile: "etc/briefs/preference-profile.md",
+      anchorExamplesLimit: 50,
+      triageTier1Max: 4,
+      triageTier2Max: 8,
+    },
+  });
+  expect(config.digest.preferenceProfile).toBe(
+    "etc/briefs/preference-profile.md",
+  );
+  expect(config.digest.anchorExamplesLimit).toBe(50);
+  expect(config.digest.triageTier1Max).toBe(4);
+  expect(config.digest.triageTier2Max).toBe(8);
+  expect(() =>
+    defineConfig({ digest: { anchorExamplesLimit: 101 } }),
+  ).toThrow();
+  expect(() => defineConfig({ digest: { triageTier1Max: 0 } })).toThrow();
+  expect(() => defineConfig({ digest: { triageTier2Max: 16 } })).toThrow();
 });
 it("rejects settings that no command reads", () => {
   // Accepting them silently would suggest they work.

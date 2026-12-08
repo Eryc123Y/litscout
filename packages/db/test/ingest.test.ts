@@ -296,3 +296,58 @@ it("a weekly report leaves its day's status alone", async () => {
   });
   expect((await readFeedDay(client, sunday)).status).toBe("empty");
 });
+
+it("persists and decodes digest triagePlan and preferenceVersion with legacy fallback", async () => {
+  const legacyDay = "2026-11-23";
+  await ingestFeedDay(client, {
+    day: legacyDay,
+    status: "summarised",
+    counts: {},
+    crawledAt: "2026-11-23T13:45:00Z",
+  });
+  await ingestDigest(client, {
+    day: legacyDay,
+    kind: "daily",
+    bodyMd: "# Legacy",
+    picks: [],
+    final: false,
+  });
+  expect(await readDigest(client, legacyDay, "en", "daily")).toMatchObject({
+    bodyMd: "# Legacy",
+    triagePlan: {},
+    preferenceVersion: null,
+  });
+
+  const tieredDay = "2026-11-24";
+  await ingestFeedDay(client, {
+    day: tieredDay,
+    status: "summarised",
+    counts: {},
+    crawledAt: "2026-11-24T13:45:00Z",
+  });
+  const triagePlan = {
+    preferenceVersion: "abc123def456",
+    items: [
+      {
+        paperId: id,
+        tier: "tier1" as const,
+        isExploration: false,
+        rationale: "Directly matches active stereo rendering project.",
+      },
+    ],
+  };
+  await ingestDigest(client, {
+    day: tieredDay,
+    kind: "daily",
+    bodyMd: "# Tiered",
+    picks: [id],
+    triagePlan,
+    preferenceVersion: "abc123def456",
+    final: false,
+  });
+  expect(await readDigest(client, tieredDay, "en", "daily")).toMatchObject({
+    bodyMd: "# Tiered",
+    triagePlan,
+    preferenceVersion: "abc123def456",
+  });
+});

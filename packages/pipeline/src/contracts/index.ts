@@ -163,6 +163,18 @@ export const radarSchema = z.strictObject({
   lookBack: z.boolean().default(false),
 });
 export const pickSchema = z.strictObject({ paperId: text, gist: text });
+export const triageTierItemSchema = z.strictObject({
+  paperId: text,
+  tier: z.enum(["tier1", "tier2", "tier3"]),
+  /** True only when tier is tier2, marking an explicit exploration slot outside frequent topics. */
+  isExploration: z.boolean().default(false),
+  /** Tier 1/2: 1-sentence reason tied to active project/taste; Tier 3: 1-sentence demotion rationale. */
+  rationale: text.max(300),
+});
+export const triagePlanSchema = z.strictObject({
+  preferenceVersion: z.string().max(32).nullable().default(null),
+  items: z.array(triageTierItemSchema).max(200).default([]),
+});
 export const digestSchema = z
   .strictObject({
     day: daySchema,
@@ -179,6 +191,8 @@ export const digestSchema = z
     note: z.string().max(5000).default(""),
     reportText: z.string().max(5000).default(""),
     suggestions: z.array(suggestedIdea).max(suggestionLimit).optional(),
+    triagePlan: triagePlanSchema.optional(),
+    preferenceVersion: z.string().max(32).nullable().optional(),
     final: z.boolean().default(false),
   })
   .superRefine((v, ctx) => {
@@ -204,6 +218,8 @@ export const digestRecordSchema = z.strictObject({
     .default([]),
   final: z.boolean().default(false),
   suggestions: z.array(suggestedIdea).max(suggestionLimit).optional(),
+  triagePlan: triagePlanSchema.optional(),
+  preferenceVersion: z.string().max(32).nullable().optional(),
 });
 export const feedDaySchema = z.strictObject({
   day: daySchema,
@@ -489,6 +505,25 @@ export const schemas = {
     ratings: z.array(ratingSchema).max(10000),
     radar: z.array(feedItemSchema).max(10000),
     fulltext: fulltextSchema.optional(),
+    preferenceProfile: z
+      .object({
+        version: z.string().max(32),
+        body: z.string().max(50000),
+      })
+      .optional(),
+    anchorExamples: z
+      .array(
+        z.object({
+          paperId: text,
+          title: text,
+          topics: z.array(text).max(20),
+          tldr: z.string().max(1000).default(""),
+          signal: z.enum(["positive", "rescue_fn", "tier1_fp"]),
+          reasonTag: z.string().max(64).nullable().optional(),
+        }),
+      )
+      .max(100)
+      .optional(),
   }),
   weekly: z.strictObject({
     day: daySchema,

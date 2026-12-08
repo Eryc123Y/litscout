@@ -17,7 +17,10 @@ function workload(count: number, offset = 0) {
 }
 /** Columns today's code writes on every schema it measures. A nullable
  * column adds no rows, so older measurements stay comparable. */
-const requiredColumns = ["0025_note_bodies.sql"];
+const requiredColumns = [
+  "0025_note_bodies.sql",
+  "0028_triage_tiers_and_feedback.sql",
+];
 function migrationsThrough(version?: string) {
   if (!version) return migrationFiles;
   const files = migrationFiles.filter((file) => file.slice(0, 4) <= version);

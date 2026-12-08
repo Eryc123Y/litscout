@@ -206,6 +206,10 @@ export const configSchema = z.strictObject({
       suggestionsPerDay: count.max(digestSuggestionLimit).default(3),
       ratingsLookbackDays: count.default(28),
       briefFiles: strings.default([]),
+      preferenceProfile: z.string().min(1).optional(),
+      anchorExamplesLimit: count.max(100).default(30),
+      triageTier1Max: count.min(1).max(10).default(5),
+      triageTier2Max: count.min(1).max(15).default(5),
     })
     .prefault({}),
   research: z

@@ -132,6 +132,8 @@ export const digestInput = z.object({
   bodyMd: z.string().max(200000),
   picks: z.array(z.string().max(5000)).max(1000).default([]),
   radar: z.array(boundedJson).max(100).default([]),
+  triagePlan: boundedJson.optional(),
+  preferenceVersion: z.string().max(32).nullable().optional(),
   final: z.boolean().default(false),
 });
 export const runInput = z.object({

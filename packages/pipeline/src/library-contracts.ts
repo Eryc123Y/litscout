@@ -14,7 +14,7 @@ export const libraryStatus = z.enum([
 ]);
 /** What an add may ask for; the later stages are set by editing the entry. */
 export const addStatus = z.enum(["to_read", "saved"]);
-export const librarySource = z.enum(["web", "cli", "mcp", "feed"]);
+export const librarySource = z.enum(["web", "cli", "mcp", "feed", "triage"]);
 export const ratingSchema = z.enum(["none", "up", "down"]);
 export const eventKind = z.enum([
   "open",
@@ -27,6 +27,7 @@ export const eventKind = z.enum([
   "from_report",
   "skip",
   "unskip",
+  "library_transition",
 ]);
 export const revision = z.object({ if_rev: z.number().int().positive() });
 export const paperQuery = z.string().trim().min(1).max(2048);
@@ -57,6 +58,9 @@ export const addPaperInput = z.object({
   source: librarySource.default("web"),
   /** Left out, a new entry is saved and an existing one keeps its status. */
   status: addStatus.optional(),
+  triageTier: z.enum(["tier1", "tier2", "tier3"]).optional(),
+  reasonTag: z.string().trim().min(1).max(64).optional(),
+  isExploration: z.boolean().optional(),
 });
 export const editLibraryInput = revision
   .extend({

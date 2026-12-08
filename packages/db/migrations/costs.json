@@ -259,5 +259,9 @@
   },
   "0027_skipped_papers.sql": {
     "fixed": 2
+  },
+  "0028_triage_tiers_and_feedback.sql": {
+    "fixed": 12,
+    "counts": []
   }
 }
