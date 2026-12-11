@@ -14,7 +14,7 @@ export type KvEntry = {
 /**
  * Copy a database into an empty one: the schema from `rows` (the source's
  * `sqlite_master`) and the rows from `dataSql` (INSERT statements, one per
- * row, as `wrangler d1 export --no-schema` writes them). Rows are applied
+ * row, as `apps/server/scripts/export-d1.sh` writes them). Rows are applied
  * table by table in creation order, whatever order the export used.
  */
 export async function runImport(

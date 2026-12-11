@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runCommand } from "./setup-commands";
 import { stdout, stderr, print, streamExitCode } from "./output";
-import { prompt, runWrangler } from "./runtime";
+import { prompt, runCf } from "./runtime";
 import { runWatch } from "@litscout/sources/watch/run";
 import { runAbstracts } from "./abstracts/run";
 import { InputError, MAX_BYTES } from "./abstracts/input";
@@ -91,7 +91,7 @@ if (argv[0] === "abstracts") {
     dir: path.join(homedir(), ".config", "litscout"),
     cacheDir: path.join(homedir(), ".cache", "litscout"),
     bundlePath: fileURLToPath(new URL("./worker.js", import.meta.url)),
-    run: runWrangler,
+    run: runCf,
     prompt: (label, secret) => prompt(label, secret, stderr),
     fetch,
     print,

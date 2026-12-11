@@ -161,7 +161,7 @@ it("R14 limits search to title and author values with at least three characters"
     expect((await data(`/feed/days/${day}?q=${q}`)).items).toEqual([]);
 });
 it("R14 limits public search to ten per IP per minute independently of ordinary reads", async () => {
-  vi.useFakeTimers();
+  vi.useFakeTimers({ toFake: ["Date"] });
   try {
     for (let i = 0; i < 10; i++)
       expect(

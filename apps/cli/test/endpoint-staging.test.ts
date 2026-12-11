@@ -37,7 +37,7 @@ async function harness(publicUrl?: string, endpoint?: string) {
     isTTY: false,
     templateDir: "templates/self-host",
     bundlePath: "unused",
-    nodeVersion: "22.13.0",
+    nodeVersion: "22.23.0",
     env: {},
     flow: {
       preflight: async (
@@ -55,12 +55,14 @@ async function harness(publicUrl?: string, endpoint?: string) {
     print: (line: string) => out.push(line),
     run: vi.fn(async (args: readonly string[]) =>
       args[0] === "--version"
-        ? "4.151.0"
-        : args[0] === "whoami"
-          ? "logged in"
-          : args[1] === "info"
-            ? "{}"
-            : '[{"results":[]}]',
+        ? "1.1.0"
+        : args[0] === "auth" && args[1] === "whoami"
+          ? '{"authenticated":true}'
+          : args[0] === "d1" && args[1] === "list"
+            ? "[]"
+            : args[0] === "d1" && args[1] === "get"
+              ? "{}"
+              : '[{"results":[]}]',
     ),
   };
   return { deps, out, fetch };

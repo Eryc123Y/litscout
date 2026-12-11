@@ -2,6 +2,7 @@ import { mkdtemp, readFile, stat, readdir, rm, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { runCli, type CliDeps } from "../src/commands";
+import { workerConfigPath } from "../src/build-output";
 const dirs: string[] = [];
 afterEach(async () => {
   await Promise.all(
@@ -14,14 +15,20 @@ async function setup() {
   dirs.push(dir);
   const secrets: unknown[] = [];
   const run = vi.fn(async (args: readonly string[]): Promise<string> => {
-    if (args.includes("bulk")) {
-      const file = args[2]!;
+    const secretIdx = args.indexOf("--secrets-file");
+    if (secretIdx !== -1) {
+      const file = args[secretIdx + 1]!;
+      expect((await stat(file)).mode & 0o777).toBe(0o600);
+      secrets.push(JSON.parse(await readFile(file, "utf8")));
+    }
+    if (args[0] === "workers" && args[1] === "secrets") {
+      const file = args[args.indexOf("--file") + 1]!;
       expect((await stat(file)).mode & 0o777).toBe(0o600);
       secrets.push(JSON.parse(await readFile(file, "utf8")));
     }
     if (args.includes("create")) return '{"id":"synthetic-namespace"}';
     if (args[0] === "deploy") return "https://litscout.example";
-    return "Authenticated";
+    return '{"authenticated":true}';
   });
   const output: string[] = [];
   const deps: CliDeps = {
@@ -102,24 +109,27 @@ it("deploys with a private state/config and private temporary secrets, bundling 
   expect((await readdir(dir)).some((f) => f.startsWith("secrets-"))).toBe(
     false,
   );
-  const config = JSON.parse(
-    await readFile(path.join(dir, "wrangler.jsonc"), "utf8"),
-  );
-  expect(config.main).toBe(deps.bundlePath);
-  expect(config.vars.PUBLIC_URL).toBe(state.endpoint);
+  const config = JSON.parse(await readFile(workerConfigPath(dir), "utf8"));
+  expect(config.manifest.mainModule).toBe("worker.js");
+  expect(config.env.PUBLIC_URL).toEqual({
+    type: "text",
+    value: state.endpoint,
+  });
 });
-it("checks authentication and supports login only through the injected Wrangler runner", async () => {
+it("checks authentication and supports login only through the injected cf runner", async () => {
   const { deps, run } = await setup();
   run.mockRejectedValueOnce(new Error("unauthenticated"));
   await runCli(["deploy"], deps);
-  expect(run.mock.calls.some(([args]) => args[0] === "login")).toBe(true);
+  expect(
+    run.mock.calls.some(([args]) => args[0] === "auth" && args[1] === "login"),
+  ).toBe(true);
 });
 it("cleans secret files on failure and retains resumable local state", async () => {
   const { deps, dir, run } = await setup();
   run.mockImplementation(async (args) => {
-    if (args.includes("bulk")) throw new Error("failed");
+    if (args.includes("--secrets-file")) throw new Error("failed");
     if (args.includes("create")) return '{"id":"synthetic-namespace"}';
-    return "Authenticated";
+    return '{"authenticated":true}';
   });
   await expect(runCli(["deploy"], deps)).rejects.toThrow();
   expect((await readdir(dir)).some((f) => f.startsWith("secrets-"))).toBe(
@@ -161,14 +171,29 @@ it("rotates only source keys and destroys only after confirmation", async () => 
   const { deps, run, secrets, dir } = await setup();
   await runCli(["deploy"], deps);
   await runCli(["keys"], deps);
-  expect(secrets[1]).not.toHaveProperty("MGMT_TOKEN");
+  expect(secrets[1]).toEqual({
+    secrets: expect.objectContaining({
+      S2_API_KEY: { type: "secret_text", text: "synthetic-secret" },
+    }),
+  });
+  expect(
+    (secrets[1] as { secrets: Record<string, unknown> }).secrets,
+  ).not.toHaveProperty("MGMT_TOKEN");
   vi.mocked(deps.prompt).mockResolvedValueOnce("no");
   await runCli(["destroy"], deps);
-  expect(run.mock.calls.some(([a]) => a[0] === "delete")).toBe(false);
+  expect(
+    run.mock.calls.some(([a]) => a[0] === "workers" && a[1] === "delete"),
+  ).toBe(false);
   vi.mocked(deps.prompt).mockResolvedValueOnce("yes");
   await runCli(["destroy"], deps);
-  expect(run.mock.calls.some(([a]) => a[0] === "delete")).toBe(true);
-  expect(run.mock.calls.some(([a]) => a.includes("--namespace-id"))).toBe(true);
+  expect(
+    run.mock.calls.some(([a]) => a[0] === "workers" && a[1] === "delete"),
+  ).toBe(true);
+  expect(
+    run.mock.calls.some(
+      ([a]) => a[0] === "kv" && a[1] === "namespaces" && a[2] === "delete",
+    ),
+  ).toBe(true);
   await expect(readFile(path.join(dir, "state.json"))).rejects.toThrow();
 });
 it("prints help, rejects key arguments, and refuses commands before deployment", async () => {
@@ -183,11 +208,12 @@ it("prints help, rejects key arguments, and refuses commands before deployment",
 it("selects the deployment endpoint rather than a documentation URL, and resumes without rotating management access", async () => {
   const { deps, run, dir, secrets } = await setup();
   const original = run.getMockImplementation()!;
-  run.mockImplementation(async (args) =>
-    args[0] === "deploy"
+  run.mockImplementation(async (args) => {
+    const response = await original(args);
+    return args[0] === "deploy"
       ? "Documentation: https://docs.example/help\n  https://litscout.example\n"
-      : original(args),
-  );
+      : response;
+  });
   await runCli(["deploy"], deps);
   const token = JSON.parse(
     await readFile(path.join(dir, "state.json"), "utf8"),
@@ -208,7 +234,7 @@ it("creates fresh pairing state when changing the Worker name and preserves the 
     if (args[0] === "kv" && args.includes("create"))
       return JSON.stringify({ id: `synthetic-namespace-${++namespaces}` });
     if (args[0] === "deploy") return "https://litscout.example";
-    return "Authenticated";
+    return '{"authenticated":true}';
   });
   await runCli(["deploy"], h.deps);
   const previous = JSON.parse(

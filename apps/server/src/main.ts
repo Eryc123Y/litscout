@@ -123,7 +123,7 @@ async function migrate() {
   }
 }
 
-/** sqlite_master rows from a file: a plain array or `wrangler d1 execute --json` output. */
+/** sqlite_master rows from a file: a plain array or `cf d1 query` output. */
 function schemaRows(file: string): SchemaRow[] {
   const parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
   if (Array.isArray(parsed) && parsed[0] && "results" in parsed[0])

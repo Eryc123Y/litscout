@@ -10,11 +10,11 @@ it("uses the public command exit code contract for inherited streaming commands"
 it("keeps human messages readable and JSON output machine readable", () => {
   const lines: string[] = [];
   output((s) => lines.push(s), false, { messages: ["One", "Two"] });
-  output((s) => lines.push(s), false, { commands: ["wrangler whoami"] });
+  output((s) => lines.push(s), false, { commands: ["cf auth whoami"] });
   output((s) => lines.push(s), true, { messages: ["One"] });
   expect(lines).toEqual([
     "One\nTwo",
-    "wrangler whoami",
+    "cf auth whoami",
     '{"success":true,"data":{"messages":["One"]}}',
   ]);
 });

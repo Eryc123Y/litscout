@@ -124,7 +124,9 @@ function fixture(...outputs: string[]) {
     fetch,
     env: { [keyEnv]: key },
     run: vi.fn(async ([command]) =>
-      command === "--version" ? "4.151.0" : "Not logged in",
+      command === "--version"
+        ? "1.1.0"
+        : '{"authenticated":false,"error":"Not logged in"}',
     ),
     flow: { now: () => new Date(day), token: "fixture" },
   } as unknown as FlowDeps;

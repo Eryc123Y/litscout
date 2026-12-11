@@ -5,7 +5,8 @@ import { z } from "zod";
 import { tokenInput, scopesSchema } from "@litscout/db/contracts";
 import { addCredential, removeCredential } from "./credentials-store";
 import { readState } from "./state";
-import { wranglerLine } from "./runtime";
+import { cfLine } from "./runtime";
+import { d1QueryArgs, executeD1, resolveDatabaseId } from "./d1-runtime";
 import {
   UsageError,
   type SetupDeps,
@@ -26,27 +27,14 @@ function base32(bytes: Uint8Array) {
   }
   return bits ? result + alphabet[(value << (5 - bits)) & 31] : result;
 }
-function resultRows(raw: string): Record<string, unknown>[] {
-  const parsed = z
-    .array(z.object({ results: z.array(z.record(z.string(), z.unknown())) }))
-    .parse(JSON.parse(raw));
-  return parsed.flatMap((result) => result.results);
-}
-function executeArgs(deps: SetupDeps, database: string, command: string) {
-  return [
-    "d1",
-    "execute",
-    database,
-    "--remote",
-    "--config",
-    path.join(deps.dir, "wrangler.jsonc"),
-    "--command",
-    command,
-    "--json",
-  ];
-}
-function execute(deps: SetupDeps, database: string, command: string) {
-  return deps.run(executeArgs(deps, database, command));
+async function execute(deps: SetupDeps, database: string, command: string) {
+  const databaseId = await resolveDatabaseId(deps, database);
+  if (!databaseId)
+    throw new UsageError(
+      `D1 database ${database} was not found. Deploy first or check cf authentication.`,
+    );
+  const results = await executeD1(deps, databaseId, command);
+  return results.flatMap((result) => result.results);
 }
 export function tokenOptions(args: readonly string[]) {
   const [action, ...rest] = args;
@@ -70,7 +58,7 @@ type TokenRecord = {
   scopes: string[];
   expiresAt: string | null;
 };
-/** Where token rows live: the instance's admin routes, or D1 through Wrangler. */
+/** Where token rows live: the instance's admin routes, or D1 through cf. */
 interface TokenStore {
   insert(record: TokenRecord): Promise<void>;
   list(): Promise<Record<string, unknown>[]>;
@@ -78,7 +66,7 @@ interface TokenStore {
 }
 /** The instance answered 404: a Worker built before the token routes. */
 class NoTokenRoutes extends Error {}
-function wranglerStore(deps: SetupDeps, database: string): TokenStore {
+function cfStore(deps: SetupDeps, database: string): TokenStore {
   return {
     async insert(record) {
       await execute(
@@ -94,21 +82,17 @@ function wranglerStore(deps: SetupDeps, database: string): TokenStore {
       );
     },
     async list() {
-      return resultRows(
-        await execute(
-          deps,
-          database,
-          "SELECT id,name,scopes,created_at,last_used_at,revoked_at,expires_at FROM api_tokens ORDER BY created_at DESC",
-        ),
+      return execute(
+        deps,
+        database,
+        "SELECT id,name,scopes,created_at,last_used_at,revoked_at,expires_at FROM api_tokens ORDER BY created_at DESC",
       );
     },
     async revoke(id) {
-      return resultRows(
-        await execute(
-          deps,
-          database,
-          `UPDATE api_tokens SET revoked_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id='${id}' AND revoked_at IS NULL RETURNING id`,
-        ),
+      return execute(
+        deps,
+        database,
+        `UPDATE api_tokens SET revoked_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id='${id}' AND revoked_at IS NULL RETURNING id`,
       );
     },
   };
@@ -159,7 +143,7 @@ async function adminAccess(deps: SetupDeps, url: string | undefined) {
 }
 /**
  * Prefer the instance's admin routes, which work on Cloudflare and on an own
- * server; use Wrangler for a Worker deployed before they existed.
+ * server; use cf for a Worker deployed before they existed.
  */
 async function withStore<T>(
   deps: SetupDeps,
@@ -174,7 +158,7 @@ async function withStore<T>(
     } catch (error) {
       if (!(error instanceof NoTokenRoutes)) throw error;
     }
-  return use(wranglerStore(deps, database));
+  return use(cfStore(deps, database));
 }
 export async function tokenCommand(
   deps: SetupDeps,
@@ -244,6 +228,7 @@ async function createToken(
   { name, scopes, days, dryRun, saveOnly }: ReturnType<typeof createOptions>,
 ): Promise<CommandResult> {
   if (dryRun) {
+    const state = await readState(deps.dir).catch(() => null);
     const admin = await adminAccess(deps, url);
     const sql = insertToken(
       "GENERATED_ID",
@@ -252,6 +237,10 @@ async function createToken(
       scopes,
       days === null ? null : "GENERATED_EXPIRY_UTC",
     );
+    const databaseRef =
+      state?.databaseId && `${state.name}-db` === database
+        ? state.databaseId
+        : `${database}:UUID`;
     return {
       data: {
         name,
@@ -264,7 +253,7 @@ async function createToken(
                 `# Send the record with the hash to ${admin.base}/admin/tokens with the management token; a Worker without that route uses:`,
               ]
             : []),
-          wranglerLine(executeArgs(deps, database, sql)),
+          cfLine(d1QueryArgs(databaseRef, sql)),
           saveOnly
             ? "# Store only the hash in D1. The token stays in the local credential and is not printed; remove the local entry if the insert fails."
             : "# Store only the hash in D1. Print the token once on success or remove the local entry if the insert fails.",

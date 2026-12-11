@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { splitSql } from "./sql";
 
-/** The table wrangler keeps applied D1 migrations in, created the same way. */
+/** The table D1 keeps applied migrations in, created the same way. */
 const migrationsTable = `CREATE TABLE IF NOT EXISTS d1_migrations(
 		id         INTEGER PRIMARY KEY AUTOINCREMENT,
 		name       TEXT UNIQUE,

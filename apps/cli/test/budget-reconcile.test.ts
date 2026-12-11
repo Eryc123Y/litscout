@@ -55,19 +55,30 @@ async function fixture({
       "INSERT INTO daily_write_usage(day,rows_written) VALUES (?,?)",
     ).run(day, used);
   const run = vi.fn(async (args: readonly string[]) => {
-    if (args[0] === "--version") return "4.151.0";
-    if (args[0] === "whoami") return "Authenticated";
-    if (args[1] === "info")
-      return JSON.stringify({
-        uuid: database,
-        rows_read_24h: 500,
-        rows_written_24h: rolling || undefined,
-      });
-    if (args[1] === "execute") {
-      const sql = args[args.indexOf("--command") + 1]!;
+    if (args[0] === "--version") return "1.1.0";
+    if (args[0] === "auth" && args[1] === "whoami")
+      return '{"authenticated":true}';
+    if (args[0] === "d1" && args[1] === "list")
+      return JSON.stringify([{ name: "sample-db", uuid: database }]);
+    if (args[0] === "d1" && args[1] === "get")
+      return JSON.stringify({ uuid: database, file_size: 100 });
+    if (args[0] === "d1" && args[1] === "insights")
+      return JSON.stringify(
+        rolling
+          ? [
+              {
+                database_id: database,
+                database_name: "sample-db",
+                rows_read: 500,
+                rows_written: rolling,
+              },
+            ]
+          : [],
+      );
+    if (args[0] === "d1" && args[1] === "query") {
+      const sql = args[args.indexOf("--sql") + 1]!;
       if (sql.includes("api_tokens")) return '[{"results":[]}]';
       expect(args[2]).toBe(database);
-      expect(args).toContain("--remote");
       return JSON.stringify(
         db.transaction(() =>
           sql
@@ -84,7 +95,7 @@ async function fixture({
         )(),
       );
     }
-    throw new Error("Unexpected Wrangler command");
+    throw new Error("Unexpected cf command");
   });
   const fetcher = vi.fn<typeof fetch>(async (input, init) => {
     if (new URL(String(input)).hostname === "api.cloudflare.com") {
@@ -258,24 +269,33 @@ it("reconciles via doctor and initializes a day that has only out-of-band writes
   });
   expect(
     h.run.mock.calls.map(([args]) =>
-      args[0] === "d1" ? args.slice(0, 3).join(" ") : args[0],
+      args[0] === "d1"
+        ? args.slice(0, 3).join(" ")
+        : args.slice(0, 2).join(" "),
     ),
   ).toEqual([
     "--version",
-    "whoami",
-    "d1 info sample-db",
-    "d1 execute " + database,
-    "d1 execute sample-db",
+    "auth whoami",
+    "d1 list --name",
+    "d1 get " + database,
+    "d1 insights databases",
+    "d1 query " + database,
+    "d1 list --name",
+    "d1 query " + database,
   ]);
 });
 
-it("uses rolling metrics for warnings only and leaves plain budget free of Wrangler calls", async () => {
+it("uses rolling metrics for warnings only and leaves plain budget free of cf calls", async () => {
   const h = await fixture({ analytics: false });
   expect(await h.command(["budget", "--json"])).toBe(0);
   expect(h.run).not.toHaveBeenCalled();
   expect(await h.command(["budget", "--reconcile"])).toBe(0);
   expect(h.out()).toContain("rolling 24 hours");
-  expect(h.run.mock.calls.every(([args]) => args[1] === "info")).toBe(true);
+  expect(
+    h.run.mock.calls.every(([args]) =>
+      ["list", "get", "insights"].includes(args[1]!),
+    ),
+  ).toBe(true);
   expect(h.ledger()).toMatchObject({ rows_written: 100, unaccounted: 0 });
 });
 
@@ -296,6 +316,10 @@ it("treats a failed analytics response as rolling-only and leaves the ledger unt
     status: "rolling-only",
     rollingRows: 71000,
   });
-  expect(h.run.mock.calls.every(([args]) => args[1] === "info")).toBe(true);
+  expect(
+    h.run.mock.calls.every(([args]) =>
+      ["list", "get", "insights"].includes(args[1]!),
+    ),
+  ).toBe(true);
   expect(h.ledger()).toMatchObject({ rows_written: 100, unaccounted: 0 });
 });

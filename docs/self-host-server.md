@@ -15,7 +15,7 @@ You need:
 - **The server**: Linux with systemd (Ubuntu 24.04 tested), `curl`, `tar`,
   `xz-utils` and Python 3.10 or later, about 1 GB of free memory and 5 GB of
   disk. An administrator runs the few `sudo` lines below once.
-- **A build machine** with Node 22.13 or later, pnpm and this repository. The
+- **A build machine** with Node 22.23 or later, pnpm and this repository. The
   server needs no repository and no build tools.
 - **A public HTTPS address** for the reader, the CLI and MCP clients, for
   example a Cloudflare Tunnel (step 9) or your own reverse proxy with TLS.
@@ -198,7 +198,7 @@ litscout doctor --config ~/litscout/etc/litscout.config.ts
 
 Add `vault` to the scopes if a vault machine will sync an Obsidian vault
 ([vault sync](self-host.md#obsidian-vault-sync)). On a server, `doctor`
-skips the Cloudflare checks (Wrangler, D1 usage, the 500 MB D1 limit) and
+skips the Cloudflare checks (`cf`, D1 usage, the 500 MB D1 limit) and
 checks the server's storage against its 5 GB cap, the newest snapshot and the
 last scheduled runs instead.
 

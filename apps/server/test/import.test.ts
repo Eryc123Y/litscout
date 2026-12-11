@@ -32,12 +32,12 @@ const literal = (v: unknown) =>
     : typeof v === "number"
       ? String(v)
       : `'${String(v).replaceAll("'", "''")}'`;
-/** An export like `wrangler d1 export --no-schema`: one INSERT per row. */
+/** An export like `export-d1.sh`: one INSERT per row. */
 async function exportData(db: D1Database, tables: string[]) {
   const lines = ["PRAGMA defer_foreign_keys=TRUE;"];
   // Reverse order, so the import has to restore the creation order itself.
   for (const table of [...tables].reverse()) {
-    // Like wrangler, leave generated columns out.
+    // Leave generated columns out, matching D1 exports.
     const info = await db
       .prepare(`PRAGMA table_xinfo("${table}")`)
       .all<{ name: string; hidden: number }>();
@@ -147,7 +147,7 @@ it("refuses to import into a database that already has tables", async () => {
   await expect(runImport(source, rows, "")).rejects.toThrow(/not empty/);
 });
 
-it("applies migrations once and records them like wrangler", async () => {
+it("applies migrations once and records them in d1_migrations", async () => {
   const db = await d1();
   const first = await applyMigrations(db, "packages/db/migrations");
   expect(first.applied.length).toBeGreaterThan(20);

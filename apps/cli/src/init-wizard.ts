@@ -425,7 +425,7 @@ export function nextSteps(
   return [
     `Your answers are in ${paths.config}.`,
     answers.where === "cloudflare"
-      ? "Next: follow docs/self-host.md from step 3, Sign in to Wrangler."
+      ? "Next: follow docs/self-host.md from step 3, Sign in to Cloudflare."
       : "Next: follow docs/self-host-server.md from step 5, at `litscout server init`.",
   ];
 }

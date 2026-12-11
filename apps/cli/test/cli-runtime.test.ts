@@ -6,24 +6,24 @@ vi.mock("node:child_process", () => ({ spawn: mocked.spawn }));
 vi.mock("node:readline/promises", () => ({
   createInterface: mocked.createInterface,
 }));
-import { runWrangler, prompt } from "../src/runtime";
+import { runCf, prompt } from "../src/runtime";
 afterEach(() => vi.restoreAllMocks());
-it("resolves the installed Wrangler executable and captures output without spawning a real process", async () => {
+it("resolves the installed cf executable and captures output without spawning a real process", async () => {
   const child = Object.assign(new EventEmitter(), {
     stdout: new PassThrough(),
     stderr: new PassThrough(),
   });
   mocked.spawn.mockReturnValueOnce(child);
-  const result = runWrangler(["whoami"]);
+  const result = runCf(["auth", "whoami", "--json"], { cwd: "/tmp/example" });
   expect(mocked.spawn).toHaveBeenCalledWith(
     process.execPath,
-    [expect.stringMatching(/wrangler\/bin\/wrangler.js$/), "whoami"],
-    expect.anything(),
+    [expect.stringMatching(/cf\/bin\/cf$/), "auth", "whoami", "--json"],
+    expect.objectContaining({ cwd: "/tmp/example" }),
   );
-  child.stdout.write("Authenticated");
+  child.stdout.write('{"authenticated":true}');
   child.stderr.write("private diagnostics");
   child.emit("close", 0);
-  expect(await result).toBe("Authenticated");
+  expect(await result).toBe('{"authenticated":true}');
 });
 it("sanitizes spawn and command failures", async () => {
   for (const event of ["error", "close"]) {
@@ -32,20 +32,26 @@ it("sanitizes spawn and command failures", async () => {
       stderr: new PassThrough(),
     });
     mocked.spawn.mockReturnValueOnce(child);
-    const result = runWrangler(["secret", "bulk", "private.json"]);
+    const result = runCf([
+      "workers",
+      "secrets",
+      "bulk-edit",
+      "--file",
+      "private.json",
+    ]);
     child.emit(event, event === "error" ? new Error("do not echo") : 1);
     await expect(result).rejects.toThrow(
       event === "error" ? "Unable to start" : "failed",
     );
   }
 });
-it("R6 preserves Wrangler exit codes while redacting captured diagnostics", async () => {
+it("R6 preserves cf exit codes while redacting captured diagnostics", async () => {
   const child = Object.assign(new EventEmitter(), {
     stdout: new PassThrough(),
     stderr: new PassThrough(),
   });
   mocked.spawn.mockReturnValueOnce(child);
-  const result = runWrangler(["kv", "key", "put"]);
+  const result = runCf(["kv", "keys", "put"]);
   child.stderr.write("private upstream diagnostic");
   child.emit("close", 42);
   await expect(result).rejects.toMatchObject({ code: 42 });

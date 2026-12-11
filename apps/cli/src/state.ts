@@ -6,6 +6,7 @@ export interface LocalState {
   consentSecret?: string;
   name: string;
   namespaceId?: string;
+  databaseId?: string;
   endpoint?: string;
 }
 export async function secureDir(dir: string): Promise<void> {
@@ -27,6 +28,10 @@ const stateSchema = z.object({
   namespaceId: z
     .string()
     .regex(/^[a-zA-Z0-9_-]+$/)
+    .optional(),
+  databaseId: z
+    .string()
+    .regex(/^[a-zA-Z0-9-]+$/)
     .optional(),
   endpoint: z.url().optional(),
 });

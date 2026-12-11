@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { defineConfig } from "@litscout/core";
 import { runCommand } from "../src/setup-commands";
+import { workerConfigPath } from "../src/build-output";
 const dirs: string[] = [];
 afterEach(async () => {
   await Promise.all(
@@ -16,24 +17,26 @@ async function harness() {
   const out: string[] = [];
   const uploads: Record<string, string>[] = [];
   const run = vi.fn(async (args: readonly string[]) => {
-    if (args[0] === "whoami") return "Authenticated";
+    if (args[0] === "auth" && args[1] === "whoami")
+      return '{"authenticated":true}';
     if (args[0] === "d1" && args[1] === "list")
       return JSON.stringify([
         { name: "sample-db", uuid: "synthetic-database" },
       ]);
-    if (args[1] === "execute")
-      return args[args.indexOf("--command") + 1]?.startsWith(
+    if (args[0] === "d1" && args[1] === "query")
+      return args[args.indexOf("--sql") + 1]?.startsWith(
         "SELECT 0 AS used, 80000 AS cap",
       )
         ? '[{"results":[{"used":0,"cap":80000}]}]'
         : '[{"results":[]}]';
     if (args[0] === "kv" && args.includes("create"))
       return '{"id":"synthetic-namespace"}';
-    if (args[0] === "secret") {
-      uploads.push(JSON.parse(await readFile(args[2]!, "utf8")));
-      return "OK";
+    if (args[0] === "deploy") {
+      const idx = args.indexOf("--secrets-file");
+      if (idx !== -1)
+        uploads.push(JSON.parse(await readFile(args[idx + 1]!, "utf8")));
+      return "https://sample.example";
     }
-    if (args[0] === "deploy") return "https://sample.example";
     return "OK";
   });
   return {
@@ -65,11 +68,11 @@ it("deploys with --skip-keys without prompts and keeps required management secre
   const h = await harness();
   expect(await runCommand(["deploy", "--skip-keys", "--json"], h.deps)).toBe(0);
   expect(h.deps.prompt).not.toHaveBeenCalled();
-  const config = JSON.parse(
-    await readFile(path.join(h.dir, "wrangler.jsonc"), "utf8"),
-  );
+  const config = JSON.parse(await readFile(workerConfigPath(h.dir), "utf8"));
   // Only the 02:00 UTC housekeeping cron; the M4d crawl trial adds none.
-  expect(config.triggers).toEqual({ crons: ["0 2 * * *"] });
+  expect(config.triggers).toEqual([
+    { type: "scheduled", schedule: "0 2 * * *" },
+  ]);
   expect(h.uploads).toHaveLength(1);
   expect(Object.keys(h.uploads[0]!).sort()).toEqual([
     "CONSENT_SECRET",
@@ -142,11 +145,11 @@ it("previews skipped/env key modes with read-only D1 calls and no key access or 
   }
   expect(h.deps.run.mock.calls.map(([args]) => args[1])).toEqual([
     "list",
-    "execute",
-    "execute",
+    "query",
+    "query",
     "list",
-    "execute",
-    "execute",
+    "query",
+    "query",
   ]);
   expect(h.deps.prompt).not.toHaveBeenCalled();
   expect(await readdir(h.dir)).toEqual([]);

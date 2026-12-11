@@ -25,7 +25,7 @@ something is unclear, please
 
 ## See it without setting anything up
 
-With Node 22.13 or later and pnpm, the reader runs on your computer with
+With Node 22.23 or later and pnpm, the reader runs on your computer with
 invented papers. It needs no account and no configuration, and it makes no
 network requests.
 
@@ -152,7 +152,7 @@ daily use on several devices.
 
 ## What you need
 
-- **To build LitScout:** a clone of this repository, Node 22.13 or later, and
+- **To build LitScout:** a clone of this repository, Node 22.23 or later, and
   pnpm at the version in [`package.json`](package.json). On the own-server
   path this can be a separate machine; the server needs no build tools.
 - **For summaries and the brief (optional):** an agent CLI signed in on the

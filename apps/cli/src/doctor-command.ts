@@ -20,6 +20,7 @@ import { databaseUsage, reconcileBudget } from "./budget-reconcile";
 import { apiHost, liveApiCheck } from "./agent-api";
 import { legacyStatus } from "./legacy-command";
 import { notUsed, serverChecks, workerRuntime } from "./doctor-server";
+import { isAuthenticated } from "./d1-runtime";
 
 const healthSchema = z.object({
   database: z.object({
@@ -34,25 +35,22 @@ const healthSchema = z.object({
 
 const check = (ok: boolean, hint: string) => (ok ? { ok } : { ok, hint });
 
-async function wranglerChecks(deps: SetupDeps) {
+async function cfChecks(deps: SetupDeps) {
   const output = await deps.run(["--version"]).catch(() => "");
   const version = output.match(/\b\d+\.\d+\.\d+\b/)?.[0];
-  const identity = version ? await deps.run(["whoami"]).catch(() => "") : "";
-  const loggedIn =
-    !!identity.trim() &&
-    !/not (?:logged|authenticated)|not currently logged/i.test(identity);
+  const identity = version
+    ? await deps.run(["auth", "whoami", "--json"]).catch(() => "")
+    : "";
+  const loggedIn = isAuthenticated(identity);
   return {
-    wrangler: {
+    cf: {
       ...check(
         !!version,
         "Build the CLI and install dependencies with pnpm install.",
       ),
       version,
     },
-    wranglerLogin: check(
-      loggedIn,
-      "Run pnpm exec wrangler login in the repository.",
-    ),
+    cfLogin: check(loggedIn, "Run pnpm exec cf auth login in the repository."),
   };
 }
 
@@ -332,7 +330,7 @@ function usageWarnings(info: Awaited<ReturnType<typeof databaseUsage>>) {
     info &&
     (info.rows_read_24h === undefined || info.rows_written_24h === undefined)
   )
-    warnings.push("Wrangler did not provide row metrics");
+    warnings.push("cf did not provide row metrics");
   return warnings;
 }
 export async function doctorCommand(
@@ -345,24 +343,22 @@ export async function doctorCommand(
   const resolved = await endpointConfig(config, deps.dir);
   config = resolved.config;
   const endpoint = config.instance.publicUrl;
-  // On an own server, Wrangler, D1 usage, reconciliation and token listing
+  // On an own server, cf, D1 usage, reconciliation and token listing
   // do not apply; the server's own report is checked instead.
   const where = await workerRuntime(deps, endpoint, readOnly);
   const onServer = where.runtime === "server";
-  const wranglerStatus = onServer
-    ? Promise.resolve({ wrangler: notUsed, wranglerLogin: notUsed })
-    : wranglerChecks(deps);
-  const infoRequest = wranglerStatus.then(({ wranglerLogin }) =>
-    wranglerLogin.ok && endpoint && !onServer
-      ? databaseUsage(deps, name)
-      : null,
+  const cfStatus = onServer
+    ? Promise.resolve({ cf: notUsed, cfLogin: notUsed })
+    : cfChecks(deps);
+  const infoRequest = cfStatus.then(({ cfLogin }) =>
+    cfLogin.ok && endpoint && !onServer ? databaseUsage(deps, name) : null,
   );
   const reconciliationRequest = infoRequest.then((info) =>
     readOnly || onServer ? null : reconcileBudget(deps, info),
   );
   const tokenRequest = reconciliationRequest.then(async () => {
-    const { wranglerLogin } = await wranglerStatus;
-    return wranglerLogin.ok && endpoint && !onServer
+    const { cfLogin } = await cfStatus;
+    return cfLogin.ok && endpoint && !onServer
       ? inspectTokens(deps, name)
       : { checked: false, warnings: [] };
   });
@@ -374,7 +370,7 @@ export async function doctorCommand(
       (config.agent.mode === "client" && checks.vaultRoot.configured),
   );
   const [
-    wrangler,
+    cf,
     worker,
     vault,
     { agents, agentChecks },
@@ -383,7 +379,7 @@ export async function doctorCommand(
     tokens,
     legacy,
   ] = await Promise.all([
-    wranglerStatus,
+    cfStatus,
     workerChecks(
       deps,
       endpoint,
@@ -406,12 +402,12 @@ export async function doctorCommand(
   const checks = {
     node: {
       ...check(
-        major > 22 || (major === 22 && minor >= 13),
-        "Install Node 22.13 or later.",
+        major > 22 || (major === 22 && minor >= 23),
+        "Install Node 22.23 or later.",
       ),
       version: nodeVersion,
     },
-    ...wrangler,
+    ...cf,
     ...worker.checks,
     access: accessCheck(config, where.trial),
     agents,
@@ -423,7 +419,7 @@ export async function doctorCommand(
     !readOnly && worker.checks.token.ingest
       ? await retentionReport(deps, config, true, true).catch(() => null)
       : null;
-  const loggedIn = wrangler.wranglerLogin.ok;
+  const loggedIn = cf.cfLogin.ok;
   const warnings = [
     ...usageWarnings(info),
     ...(reconciliation?.warnings ?? []),
@@ -442,7 +438,7 @@ export async function doctorCommand(
     warnings.push("No instance.publicUrl or public URL recorded by deploy");
   if (loggedIn && endpoint && !info && !onServer)
     warnings.push(
-      "D1 usage metrics unavailable. Check the selected Wrangler account and deployment name.",
+      "D1 usage metrics unavailable. Check the selected Cloudflare account and deployment name.",
     );
   return {
     failed: Object.values(checks).some(({ ok }) => !ok),
@@ -471,7 +467,7 @@ export async function doctorCommand(
       },
       warnings,
       usageWindow:
-        "rolling 24 hours, per database; midnight UTC account totals unavailable from wrangler d1 info",
+        "rolling 24 hours, per database; midnight UTC account totals require D1 Analytics reconciliation",
     },
   } satisfies CommandResult;
 }

@@ -31,15 +31,17 @@ it("F5/A4 budget and doctor display recovered server usage and the same client c
     const deps = {
       dir,
       cwd: dir,
-      nodeVersion: "22.13.0",
+      nodeVersion: "22.23.0",
       flow: { token: "synthetic", preflight: check },
       fetch: fetcher,
       run: vi.fn(async (args: readonly string[]) =>
         args[0] === "--version"
-          ? "4.151.0"
-          : args[0] === "whoami"
-            ? "Authenticated"
-            : "{}",
+          ? "1.1.0"
+          : args[0] === "auth" && args[1] === "whoami"
+            ? '{"authenticated":true}'
+            : args[0] === "d1" && args[1] === "list"
+              ? "[]"
+              : "{}",
       ),
       print: (s: string) => out.push(s),
       loadConfig: async () =>

@@ -8,8 +8,8 @@ import type { SetupDeps } from "../src/command-types";
 import { doctorResponse } from "./helpers/doctor";
 
 // On an own server (the Worker reports runtime "server"), doctor skips the
-// Cloudflare-only checks (Wrangler, D1 usage and reconciliation, the 500 MB
-// D1 limit, token listing through Wrangler) and checks the server's facts:
+// Cloudflare-only checks (cf, D1 usage and reconciliation, the 500 MB
+// D1 limit, token listing through cf) and checks the server's facts:
 // storage against the cap, the newest snapshot and the newest runs.
 const GB = 1024 ** 3;
 // One "now" for the whole file: two clock reads could fall on either side of
@@ -39,7 +39,7 @@ async function doctor(
   const dir = await mkdtemp(path.join(tmpdir(), "litscout-doctor-server-"));
   try {
     const run = vi.fn(async () => {
-      throw new Error("Wrangler is not used on an own server");
+      throw new Error("cf is not used on an own server");
     });
     const deps = {
       cwd: dir,
@@ -63,7 +63,7 @@ async function doctor(
   }
 }
 
-it("passes on a healthy server without Wrangler and shows its facts", async () => {
+it("passes on a healthy server without cf and shows its facts", async () => {
   const { result, run } = await doctor(facts());
   const failing = Object.entries(result.data.checks).filter(
     ([, check]) => !(check as { ok: boolean }).ok,
@@ -79,8 +79,8 @@ it("passes on a healthy server without Wrangler and shows its facts", async () =
     tokensChecked: false,
     retention: { databaseLimitBytes: null },
     checks: {
-      wrangler: { ok: true, notUsed: "own server" },
-      wranglerLogin: { ok: true, notUsed: "own server" },
+      cf: { ok: true, notUsed: "own server" },
+      cfLogin: { ok: true, notUsed: "own server" },
       storage: {
         ok: true,
         footprintBytes: Math.round(2.8 * GB),
@@ -88,7 +88,7 @@ it("passes on a healthy server without Wrangler and shows its facts", async () =
       },
     },
   });
-  expect(result.data.warnings.join("\n")).not.toMatch(/D1|Wrangler/);
+  expect(result.data.warnings.join("\n")).not.toMatch(/D1|Wrangler|\bcf\b/);
 });
 
 it("warns at the warning level, about an old snapshot, a failed run or a stale report", async () => {

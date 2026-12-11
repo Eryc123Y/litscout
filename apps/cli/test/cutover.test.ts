@@ -113,12 +113,21 @@ async function fixture({ analytics = false } = {}) {
   });
   const run = vi.fn(async ([command, action]: string[]) =>
     command === "--version"
-      ? "4.151.0"
-      : command === "whoami"
-        ? "Signed in"
-        : command === "d1" && action === "info"
-          ? JSON.stringify({ uuid: "0522bdb2-8b4a-45d5-bae9-ef29cbfbdf03" })
-          : "{}",
+      ? "1.1.0"
+      : command === "auth" && action === "whoami"
+        ? '{"authenticated":true}'
+        : command === "d1" && action === "list"
+          ? JSON.stringify([
+              {
+                name: "litscout-db",
+                uuid: "0522bdb2-8b4a-45d5-bae9-ef29cbfbdf03",
+              },
+            ])
+          : command === "d1" && action === "get"
+            ? JSON.stringify({ uuid: "0522bdb2-8b4a-45d5-bae9-ef29cbfbdf03" })
+            : command === "d1" && action === "insights"
+              ? "[]"
+              : "{}",
   );
   const deps = {
     cwd: dir,

@@ -1,15 +1,20 @@
-import path from "node:path";
 import { z } from "zod";
 import { reconcileWriteBudgetSql } from "@litscout/db/write-budget";
 import type { SetupDeps } from "./command-types";
 import { nowFor } from "./flow-runtime";
-import { executeD1 } from "./migration-deploy";
+import { executeD1, resolveDatabaseId } from "./d1-runtime";
 
-const infoSchema = z.object({
+const getSchema = z.object({
   uuid: z.uuid().optional().catch(undefined),
+  file_size: z.number().nonnegative().optional(),
   database_size: z.number().nonnegative().optional(),
-  rows_read_24h: z.number().nonnegative().optional(),
-  rows_written_24h: z.number().nonnegative().optional(),
+});
+const insightRowSchema = z.object({
+  database_id: z.string().optional(),
+  database_name: z.string().optional(),
+  name: z.string().optional(),
+  rows_read: z.number().nonnegative().optional(),
+  rows_written: z.number().nonnegative().optional(),
 });
 const analyticsSchema = z.object({
   errors: z.array(z.unknown()).max(0).nullish(),
@@ -27,7 +32,7 @@ const analyticsSchema = z.object({
     }),
   }),
 });
-// Match the D1 metrics dataset and filter used by Wrangler 4.151.0.
+// Query Cloudflare's D1 GraphQL Analytics dataset for exact UTC-day write totals.
 const analyticsQuery = `query BudgetWrites($accountTag: string, $filter: ZoneWorkersRequestsFilter_InputObject) {
   viewer {
     accounts(filter: {accountTag: $accountTag}) {
@@ -39,22 +44,65 @@ const analyticsQuery = `query BudgetWrites($accountTag: string, $filter: ZoneWor
   }
 }`;
 
-const configFile = (deps: SetupDeps) => path.join(deps.dir, "wrangler.jsonc");
+function parseInsightsRow(raw: string, uuid: string, databaseName: string) {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    const list = Array.isArray(parsed)
+      ? parsed
+      : parsed &&
+          typeof parsed === "object" &&
+          "databases" in parsed &&
+          Array.isArray((parsed as { databases: unknown }).databases)
+        ? (parsed as { databases: unknown[] }).databases
+        : parsed &&
+            typeof parsed === "object" &&
+            "result" in parsed &&
+            Array.isArray((parsed as { result: unknown }).result)
+          ? (parsed as { result: unknown[] }).result
+          : [];
+    const rows = z.array(insightRowSchema).parse(list);
+    return (
+      rows.find(
+        (row) =>
+          row.database_id === uuid ||
+          row.database_name === databaseName ||
+          row.name === databaseName,
+      ) ?? rows[0]
+    );
+  } catch {
+    return undefined;
+  }
+}
 
 export async function databaseUsage(deps: SetupDeps, name: string) {
   try {
-    return infoSchema.parse(
-      JSON.parse(
-        await deps.run([
-          "d1",
-          "info",
-          `${name}-db`,
-          "--json",
-          "--config",
-          configFile(deps),
-        ]),
-      ),
+    const databaseName = `${name}-db`;
+    const uuid = await resolveDatabaseId(deps, databaseName);
+    if (!uuid) return null;
+    const details = getSchema.parse(
+      JSON.parse(await deps.run(["d1", "get", uuid])),
     );
+    const insightsRaw = await deps
+      .run([
+        "d1",
+        "insights",
+        "databases",
+        "--database-name",
+        databaseName,
+        "--exact",
+        "--order-by",
+        "rows_written",
+      ])
+      .catch(() => null);
+    const metrics = insightsRaw
+      ? parseInsightsRow(insightsRaw, uuid, databaseName)
+      : undefined;
+    return {
+      uuid: details.uuid ?? uuid,
+      database_size: details.file_size ?? details.database_size,
+      rows_read_24h: metrics?.rows_read,
+      rows_written_24h: metrics?.rows_written,
+    };
   } catch {
     return null;
   }
@@ -126,7 +174,7 @@ export async function reconcileBudget(
     rollingRows === undefined
       ? []
       : [
-          `Wrangler reports ${rollingRows} D1 writes over a rolling 24 hours. The ledger requires a UTC-day total.`,
+          `cf reports ${rollingRows} D1 writes over a rolling 24 hours. The ledger requires a UTC-day total.`,
         ];
   if (!databaseId || !account || !token)
     return {
@@ -134,7 +182,7 @@ export async function reconcileBudget(
       rollingRows,
       warnings: [
         ...rollingWarning,
-        "UTC-day reconciliation requires D1 Analytics access and the deployed database ID from Wrangler.",
+        "UTC-day reconciliation requires D1 Analytics access and the deployed database ID from cf.",
       ],
     };
   const sampledAt = nowFor(deps).toISOString();
@@ -157,7 +205,6 @@ export async function reconcileBudget(
       deps,
       databaseId,
       reconcileWriteBudgetSql(day, reported, nowFor(deps)),
-      configFile(deps),
     );
     const ledger = results.at(-1)?.results[0];
     if (!ledger || (ledger.pendingLeases !== 0 && ledger.pendingLeases !== 1))
@@ -184,7 +231,7 @@ export async function reconcileBudget(
       status: "unavailable",
       warnings: [
         ...rollingWarning,
-        "D1 did not confirm the reconciliation. Check Wrangler access and deploy the current migrations before retrying.",
+        "D1 did not confirm the reconciliation. Check cf access and deploy the current migrations before retrying.",
       ],
     };
   }

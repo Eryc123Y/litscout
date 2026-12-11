@@ -2,7 +2,7 @@ import { readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 
-/** Must match `apps/worker/wrangler.template.jsonc`. */
+/** Must match `apps/worker/cloudflare.config.template.ts`. */
 export const compatibilityDate = "2026-10-01";
 export const compatibilityFlags = [
   "nodejs_compat",

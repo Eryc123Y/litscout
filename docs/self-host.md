@@ -15,7 +15,7 @@ To move an existing Cloudflare deployment there, use the
 - A Cloudflare account with Workers, D1 and KV enabled on the Free plan. For
   private browser access, use a domain on a DNS zone in that account and enable
   Cloudflare Zero Trust.
-- Node 22.13 or later and pnpm. Use the pnpm version in `package.json`.
+- Node 22.23 or later and pnpm. Use the pnpm version in `package.json`.
 - A checkout you can build. Keep it at a stable path if you will schedule runs.
 - For optional summaries and digests, install Claude Code, Codex, Antigravity,
   or another supported CLI and configure it under `agent`.
@@ -52,14 +52,14 @@ Vault sync is optional. Create or select a vault when you set up Obsidian
 sync. Reuse the same `CONFIG` path throughout setup and scheduling.
 `init` refuses to overwrite existing starter files.
 
-## 3. Sign in to Wrangler
+## 3. Sign in to Cloudflare
 
 ```sh
-pnpm exec wrangler login
-pnpm exec wrangler whoami
+pnpm exec cf auth login
+pnpm exec cf auth whoami
 ```
 
-Complete authorization in the browser and check that Wrangler lists the
+Complete authorization in the browser and check that `cf` lists the
 intended account. If it lists multiple accounts, set
 `CLOUDFLARE_ACCOUNT_ID` to the target account's ID before deployment. In the
 Workers dashboard, choose a workers.dev subdomain for the account if
@@ -76,11 +76,14 @@ litscout deploy --config "$CONFIG" --skip-keys --dry-run
 litscout deploy --config "$CONFIG" --skip-keys
 ```
 
-The preview uses Wrangler to read the pending D1 migrations, their estimated
+The preview uses `cf` to read the pending D1 migrations, their estimated
 writes and the remaining daily write budget. It leaves Cloudflare and local
 deployment files unchanged. Deployment finds or creates the D1 database and
-OAuth KV namespace, charges the migrations to the daily budget, uploads Worker
-secrets, and deploys the Worker and web assets. It records the resulting
+OAuth KV namespace, charges the migrations to the daily budget, writes the
+prebuilt Build Output Specification v1 bundle under
+`~/.config/litscout/.cloudflare/output/v1`, uploads Worker secrets atomically
+with `--secrets-file`, and deploys the Worker and web assets via
+`cf deploy --prebuilt`. It records the resulting
 workers.dev URL locally. Save
 that HTTPS origin from the output, excluding the trailing `/mcp`. Local
 deployment state and tokens live under `~/.config/litscout`. Run subsequent
@@ -449,7 +452,7 @@ litscout doctor --config "$CONFIG" --json
 ```
 
 Run it as the scheduler's user. Review the fix hint on each failed check. It
-checks the config, Node, Wrangler login, Worker reachability and schema,
+checks the config, Node, `cf` login, Worker reachability and schema,
 bindings, Access settings, scheduler token scopes, configured agent clients
 and the vault directory. Use the authenticated health check through doctor
 to see the expected and installed D1 schema versions. `doctor` checks the
@@ -478,7 +481,7 @@ From the repository root with dependencies installed, run
 starts a local Worker with a fresh database, fixture sources, and stub agents.
 The rehearsal checks scheduled run reports in Health and verifies a backup
 export.
-It needs Node 22.13 or later, Git, and OpenSSL. Read
+It needs Node 22.23 or later, Git, and OpenSSL. Read
 `.artifacts/rehearsal.json` for command results and timings. `pnpm verify`
 includes it.
 
@@ -925,11 +928,11 @@ accounting writes. A late settlement adds any excess once to the lease's
 original UTC day.
 
 `litscout budget --reconcile` and `litscout doctor` also check D1 Analytics for
-the deployed database when Wrangler can identify it and
+the deployed database when `cf` can identify it and
 `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` are available. The token
-needs account Analytics read access and Wrangler credentials must permit D1
+needs account Analytics read access and `cf` credentials must permit D1
 execution for the ledger update. Analytics is per database and may lag.
-Wrangler's rolling 24-hour numbers are warnings only. When reconciliation
+`cf`'s rolling 24-hour numbers are warnings only. When reconciliation
 finds additional writes, it records the difference in `unaccounted`.
 Unaccounted writes or an exceeded estimate reduce the day's effective limit
 from 80,000 to 75,000 until 00:00 UTC. The Health page shows the same limit.

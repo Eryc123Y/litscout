@@ -1,6 +1,6 @@
 import { z } from "zod";
-import path from "node:path";
 import type { SetupDeps } from "./command-types";
+import { executeD1, resolveDatabaseId } from "./d1-runtime";
 const tokensSchema = z.array(
   z.object({
     id: z.string(),
@@ -26,20 +26,14 @@ export function tokenWarnings(input: unknown, now = Date.now()) {
 }
 export async function inspectTokens(deps: SetupDeps, name: string) {
   try {
-    const raw = await deps.run([
-      "d1",
-      "execute",
-      `${name}-db`,
-      "--remote",
-      "--config",
-      path.join(deps.dir, "wrangler.jsonc"),
-      "--command",
+    const databaseId = await resolveDatabaseId(deps, `${name}-db`);
+    if (!databaseId)
+      return { checked: false, warnings: ["Token expiry checks unavailable"] };
+    const response = await executeD1(
+      deps,
+      databaseId,
       "SELECT id,name,created_at,expires_at,revoked_at FROM api_tokens",
-      "--json",
-    ]);
-    const response = z
-      .array(z.object({ results: z.array(z.unknown()) }))
-      .parse(JSON.parse(raw));
+    );
     return {
       checked: true,
       warnings: tokenWarnings(response.flatMap((r) => r.results)),

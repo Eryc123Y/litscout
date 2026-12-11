@@ -135,8 +135,11 @@ it("runs the deployed Worker with persistent bindings and no development switche
 });
 
 it("uses the same compatibility settings as the Cloudflare deployment", () => {
-  const template = readFileSync("apps/worker/wrangler.template.jsonc", "utf8");
-  expect(template).toContain(`"compatibility_date": "${compatibilityDate}"`);
+  const template = readFileSync(
+    "apps/worker/cloudflare.config.template.ts",
+    "utf8",
+  );
+  expect(template).toContain(`compatibilityDate: "${compatibilityDate}"`);
 });
 
 it("schedules the daily handler at the next UTC time", () => {
