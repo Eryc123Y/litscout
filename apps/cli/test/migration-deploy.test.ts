@@ -11,7 +11,7 @@ const migrationsDir = path.resolve("packages/db/migrations");
 const day = "2026-11-18";
 const name = "0017_write_cost.sql";
 // Each of 0018–0028 adds 12 bookkeeping writes to its fixed allowance
-// when the fixture's Wrangler response has no write metadata.
+// when the fixture's cf response has no write metadata.
 const budgetMigrationsCharge =
   3 * (12 + 12) +
   (6 + 12) +
@@ -64,11 +64,12 @@ async function fixture({
   let growBeforeMigration = false;
   let loseMigrationResponse = false;
   const run = vi.fn(async (args: readonly string[]) => {
-    if (args[0] === "whoami") return "Authenticated";
+    if (args[0] === "auth" && args[1] === "whoami")
+      return '{"authenticated":true}';
     if (args[0] === "d1" && args[1] === "list")
       return JSON.stringify([{ name: "sample-db", uuid: "synthetic" }]);
-    if (args[0] === "d1" && args[1] === "execute") {
-      const sql = args[args.indexOf("--command") + 1]!;
+    if (args[0] === "d1" && args[1] === "query") {
+      const sql = args[args.indexOf("--sql") + 1]!;
       if (
         /^\s*SELECT/i.test(sql) &&
         !sql.trim().replace(/;$/, "").includes(";")
@@ -93,9 +94,9 @@ async function fixture({
     }
     if (args[0] === "kv" && args.includes("create"))
       return '{"id":"namespace"}';
-    if (args[0] === "kv" || args[0] === "secret") return "OK";
+    if (args[0] === "kv") return "OK";
     if (args[0] === "deploy") return "https://sample.example";
-    throw new Error("Unexpected Wrangler command");
+    throw new Error("Unexpected cf command");
   });
   const cmd = (args: string[]) =>
     runCommand(["deploy", "--skip-keys", "--json", ...args], {
@@ -156,7 +157,7 @@ it("lists only pending migrations and counts staging rows in a read-only preview
     h.run.mock.calls.every(
       ([args]) =>
         args[1] === "list" ||
-        /^\s*SELECT/i.test(args[args.indexOf("--command") + 1] ?? ""),
+        /^\s*SELECT/i.test(args[args.indexOf("--sql") + 1] ?? ""),
     ),
   ).toBe(true);
   expect(
@@ -182,7 +183,7 @@ it("reports the days needed by the 30,000-paper rebuild and refuses before writi
 });
 
 it.each([0, 26000])(
-  "precharges migrations and settles Wrangler rows (actual fixture: %s)",
+  "precharges migrations and settles cf rows (actual fixture: %s)",
   async (actual) => {
     const h = await fixture({ used: 60000, actual });
     expect(await h.cmd([])).toBe(1);
@@ -236,7 +237,7 @@ it.each(["failure", "growth"])(
   },
 );
 
-it("keeps the estimated charge if Wrangler loses a committed response and never charges the migration again", async () => {
+it("keeps the estimated charge if cf loses a committed response and never charges the migration again", async () => {
   const h = await fixture();
   h.loseResponse();
   expect(await h.cmd([])).toBe(1);

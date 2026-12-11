@@ -9,6 +9,9 @@ import {
 } from "@litscout/db/write-budget";
 import type { CliDeps } from "./commands";
 import { UsageError } from "./command-types";
+import { executeD1 } from "./d1-runtime";
+
+export { executeD1 };
 
 const historyTable = `CREATE TABLE IF NOT EXISTS d1_migrations(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -22,7 +25,7 @@ const usageTable = `CREATE TABLE IF NOT EXISTS migration_write_usage(
 ) WITHOUT ROWID`;
 const largeRebuild = 50_000;
 const budgetAccuracyMigration = "0018_budget_accuracy.sql";
-// Allow for creating the ledger tables on first use, the Wrangler history
+// Allow for creating the ledger tables on first use, the D1 migration history
 // row and its index, and both precharge and settlement updates.
 const bookkeeping = 12;
 const nonnegative = z.number().int().nonnegative();
@@ -44,40 +47,6 @@ const costManifest = z.record(
       .optional(),
   }),
 );
-const wranglerResult = z
-  .array(
-    z.object({
-      success: z.boolean().optional(),
-      results: z.array(z.record(z.string(), z.unknown())),
-      meta: z.object({ rows_written: nonnegative.optional() }).optional(),
-    }),
-  )
-  .nonempty();
-
-export function executeD1(
-  deps: CliDeps,
-  database: string,
-  sql: string,
-  config?: string,
-) {
-  return deps
-    .run([
-      "d1",
-      "execute",
-      database,
-      "--remote",
-      ...(config ? ["--config", config] : []),
-      "--command",
-      sql,
-      "--json",
-    ])
-    .then((raw) => {
-      const results = wranglerResult.parse(JSON.parse(raw));
-      if (results.some((result) => result.success === false))
-        throw new Error("D1 did not execute the command");
-      return results;
-    });
-}
 type Cost = z.infer<typeof costManifest>[string];
 function countQuery(rule: NonNullable<Cost["counts"]>[number]) {
   return `SELECT ${rule.count ?? "count(*)"} FROM ${rule.table}${rule.where ? " WHERE " + rule.where : ""}`;
@@ -249,10 +218,9 @@ export function checkMigrationBudget(plan: Plan, allowOverBudget: boolean) {
 
 export async function applyMigrations(
   deps: CliDeps,
-  database: string,
+  databaseId: string,
   plan: Plan,
   allowOverBudget: boolean,
-  config: string,
 ) {
   let { daily, leases, budgetAccuracy } = plan;
   const { day } = plan;
@@ -279,7 +247,7 @@ export async function applyMigrations(
           ]),
     ].join(" AND ");
     const migration = await readFile(path.join(plan.dir, name), "utf8");
-    // Use Wrangler's history format. Precharge, schema changes and the applied marker
+    // Use D1's migration history format. Precharge, schema changes and the applied marker
     // are one D1 transaction. An ambiguous response leaves the conservative charge intact.
     const batch = [
       historyTable + ";",
@@ -301,7 +269,7 @@ export async function applyMigrations(
           ]
         : []),
     ].join("\n");
-    const results = await executeD1(deps, database, batch, config).catch(() => {
+    const results = await executeD1(deps, databaseId, batch).catch(() => {
       throw new UsageError(
         `Migration ${name} did not confirm. Rerun deploy to check its status, current counts and write budget.`,
       );
@@ -316,7 +284,7 @@ export async function applyMigrations(
     if (actual !== estimate) {
       await executeD1(
         deps,
-        database,
+        databaseId,
         [
           ...(dailyAfter
             ? [
@@ -330,10 +298,9 @@ export async function applyMigrations(
             : []),
           `UPDATE migration_write_usage SET rows_written=${actual} WHERE name='${name}';`,
         ].join("\n"),
-        config,
       ).catch(() => {
         throw new UsageError(
-          `Migration ${name} applied, but Wrangler did not confirm the accounting update. Rerun deploy to continue.`,
+          `Migration ${name} applied, but cf did not confirm the accounting update. Rerun deploy to continue.`,
         );
       });
     }

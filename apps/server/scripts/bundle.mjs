@@ -55,7 +55,7 @@ writeFileSync(
       private: true,
       license: "AGPL-3.0-or-later",
       type: "module",
-      engines: { node: ">=22.13" },
+      engines: { node: ">=22.23.0" },
       dependencies,
     },
     null,

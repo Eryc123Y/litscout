@@ -32,7 +32,7 @@ async function fixture() {
     cwd,
     templateDir: path.resolve("templates/self-host"),
     bundlePath: path.resolve("packages/db/worker.js"),
-    nodeVersion: "22.13.0",
+    nodeVersion: "22.23.0",
     loadConfig: async () =>
       defineConfig({
         instance: {
@@ -330,7 +330,7 @@ it("previews deploy and token creation without generating credentials or writing
   const deploy = await run("deploy", "--skip-keys", "--dry-run");
   expect(deploy.code).toBe(0);
   expect(deploy.data.commands.join("\n")).toMatch(
-    /secret bulk.*\n.*MGMT_TOKEN/s,
+    /--secrets-file.*\n.*MGMT_TOKEN/s,
   );
   expect(deploy.data.commands.join("\n")).toMatch(/litscout:venues/);
   const token = await run(
@@ -349,10 +349,12 @@ it("previews deploy and token creation without generating credentials or writing
     data: { name: "scheduler", scopes: ["read", "ingest", "vault"] },
   });
   expect(token.data.commands.join("\n")).toMatch(
-    /d1 execute test-db.*INSERT INTO api_tokens/,
+    /d1 query test-db:UUID.*INSERT INTO api_tokens/,
   );
   expect(token.data.token).toBeUndefined();
-  expect(deps.run.mock.calls).toEqual([[["d1", "list", "--json"]]]);
+  expect(deps.run.mock.calls).toEqual([
+    [["d1", "list", "--name", "test-db", "--per-page", "100"]],
+  ]);
   expect(deps.fetch).not.toHaveBeenCalled();
   expect(deps.prompt).not.toHaveBeenCalled();
   expect(await readdir(deps.cwd)).toEqual([]);
@@ -362,10 +364,12 @@ it("doctor checks the live bindings, schema and both required scopes using the s
   const { deps, run } = await fixture();
   deps.run.mockImplementation(async (args) =>
     args[0] === "--version"
-      ? "4.151.0"
-      : args[0] === "whoami"
-        ? "private identity"
-        : "{}",
+      ? "1.1.0"
+      : args[0] === "auth" && args[1] === "whoami"
+        ? '{"authenticated":true,"email":"private identity"}'
+        : args[0] === "d1" && args[1] === "list"
+          ? "[]"
+          : "{}",
   );
   deps.fetch.mockImplementation(async (input, options) => {
     switch (new URL(String(input)).pathname) {
@@ -404,8 +408,8 @@ it("doctor checks the live bindings, schema and both required scopes using the s
     data: {
       configValid: true,
       checks: {
-        node: { ok: true, version: "22.13.0" },
-        wrangler: { ok: true },
+        node: { ok: true, version: "22.23.0" },
+        cf: { ok: true },
         worker: { ok: true },
         d1: { ok: true },
         kv: { ok: true },
@@ -465,7 +469,9 @@ it("doctor gives hints for inconsistent Access, vault excludes and unavailable c
   const { deps } = await fixture();
   const print = vi.fn();
   deps.run.mockImplementation(async (args) =>
-    args[0] === "--version" ? "4.151.0" : "You are not authenticated.",
+    args[0] === "--version"
+      ? "1.1.0"
+      : '{"authenticated":false,"error":"Not logged in"}',
   );
   deps.flow.preflight.mockImplementation(async (client) => ({
     client,
@@ -485,7 +491,7 @@ it("doctor gives hints for inconsistent Access, vault excludes and unavailable c
     }),
   ).toBe(1);
   const { data } = JSON.parse(print.mock.calls[0]![0]);
-  for (const check of ["wranglerLogin", "access", "vaultExcludes", "agents"])
+  for (const check of ["cfLogin", "access", "vaultExcludes", "agents"])
     expect(data.checks[check]).toMatchObject({
       ok: false,
       hint: expect.any(String),

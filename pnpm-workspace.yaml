@@ -19,3 +19,7 @@ auditConfig:
     # the bundled Worker contains no picomatch and no untrusted glob patterns are ever matched.
     # Remove this entry as soon as a fixed picomatch is published; re-check by 2026-12-01.
     - GHSA-fc5q-39xc-vjpf
+minimumReleaseAgeExclude:
+  - "@cloudflare/build-output-utils@1.0.2"
+  - "@cloudflare/config@1.1.1"
+  - cf@1.1.0

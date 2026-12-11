@@ -4,56 +4,73 @@ import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
-export function wranglerLine(args: readonly string[]) {
-  return ["wrangler", ...args]
+export interface RunOptions {
+  cwd?: string;
+  includeStderr?: boolean;
+}
+export function cfLine(args: readonly string[]) {
+  return ["cf", ...args]
     .map((arg) =>
       /^[\w./:-]+$/.test(arg) ? arg : "'" + arg.replaceAll("'", "'\\''") + "'",
     )
     .join(" ");
 }
-/** Wrangler stdout is captured, never forwarded (secret upload errors may echo input). */
-export function runWrangler(args: readonly string[]): Promise<string> {
+/** cf output is captured, never forwarded (secret upload errors may echo input). */
+export function runCf(
+  args: readonly string[],
+  options?: RunOptions,
+): Promise<string> {
   const require = createRequire(import.meta.url);
   return new Promise((resolve, reject) => {
     const child = spawn(
       process.execPath,
       [
         path.join(
-          path.dirname(require.resolve("wrangler/package.json")),
+          path.dirname(require.resolve("cf/package.json")),
           "bin",
-          "wrangler.js",
+          "cf",
         ),
         ...args,
       ],
       {
         stdio: ["ignore", "pipe", "pipe"],
-        env: { ...process.env, WRANGLER_SEND_METRICS: "false" },
+        ...(options?.cwd ? { cwd: options.cwd } : {}),
+        env: { ...process.env, CF_SEND_TELEMETRY: "false" },
       },
     );
     let output = "";
+    let stderrOutput = "";
     child.stdout.on("data", (chunk) => {
       output += String(chunk);
     });
-    child.stderr.resume();
+    child.stderr.on("data", (chunk) => {
+      if (options?.includeStderr) stderrOutput += String(chunk);
+    });
     child.once("error", (error: NodeJS.ErrnoException) =>
       reject(
-        Object.assign(new Error("Unable to start Wrangler"), {
+        Object.assign(new Error("Unable to start cf"), {
           code: error.code,
         }),
       ),
     );
-    child.once("close", (code) =>
-      code === 0
-        ? resolve(output)
-        : reject(
-            Object.assign(
-              new Error(
-                `Wrangler ${args[0]} failed; check your local authentication and configuration.`,
-              ),
-              { code },
-            ),
+    child.once("close", (code) => {
+      if (code === 0) {
+        if (options?.includeStderr && stderrOutput) {
+          resolve(output ? `${output}\n${stderrOutput}` : stderrOutput);
+          return;
+        }
+        resolve(output);
+        return;
+      }
+      reject(
+        Object.assign(
+          new Error(
+            `cf ${args[0]} failed; check your local authentication and configuration.`,
           ),
-    );
+          { code },
+        ),
+      );
+    });
   });
 }
 export async function prompt(

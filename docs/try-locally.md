@@ -16,7 +16,7 @@ A trial differs from a deployment in three ways.
 - **Nothing runs by itself.** Papers arrive when you run the fetch, and the
   reader works while the server process runs.
 
-You need macOS or Linux, Git, Node 22.13 or later, and pnpm at the version in
+You need macOS or Linux, Git, Node 22.23 or later, and pnpm at the version in
 [`package.json`](../package.json). The commands assume a POSIX shell.
 
 ## 1. Build

@@ -5,7 +5,7 @@
   "type": "module",
   "packageManager": "pnpm@12.16.1",
   "engines": {
-    "node": ">=22.13"
+    "node": ">=22.23.0"
   },
   "scripts": {
     "typecheck": "pnpm -r typecheck",
@@ -28,6 +28,7 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@cloudflare/build-output-utils": "1.0.2",
     "@cloudflare/workers-oauth-provider": "1.2.3",
     "@litscout/core": "workspace:*",
     "@litscout/db": "workspace:*",
@@ -37,6 +38,7 @@
     "@modelcontextprotocol/client": "2.3.1",
     "@modelcontextprotocol/server": "2.3.1",
     "agents": "0.28.1",
+    "cf": "1.1.0",
     "cheerio": "^1.2.0",
     "csv-parse": "^7.0.3",
     "drizzle-orm": "0.45.2",
@@ -49,7 +51,6 @@
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "ulid": "^3.0.0",
-    "wrangler": "4.151.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
@@ -67,7 +68,7 @@
     "esbuild": "^0.28.0",
     "eslint": "^9.39.0",
     "jsdom": "26.1.0",
-    "miniflare": "5.20261012.0-beta",
+    "miniflare": "5.20261207.0",
     "prettier": "^3.9.10",
     "tsx": "^4.0.0",
     "typescript": "5.9.3",

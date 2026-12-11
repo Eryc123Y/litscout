@@ -16,7 +16,7 @@ Access in front of the private pages. Nothing else needs Workers or D1.
 - A Linux server with systemd, 1 GB of free memory and a few GB of disk.
 - A dedicated user without sudo (here `litscout`). An administrator installs
   the systemd unit once.
-- Node.js 22.13 or later for that user.
+- Node.js 22.23 or later for that user.
 - A build machine with the repository (`pnpm install`, `pnpm build`). The
   server needs no repository, no pnpm and no build tools.
 
@@ -51,8 +51,8 @@ Access in front of the private pages. Nothing else needs Workers or D1.
 }
 ```
 
-- `vars` are the plain variables the Worker has on Cloudflare (`wrangler.jsonc`
-  `vars`). `PUBLIC_URL` must be the https address that CLI and MCP clients use.
+- `vars` are the plain variables the Worker has on Cloudflare (the `text`
+  entries under `env` in the Build Output config). `PUBLIC_URL` must be the https address that CLI and MCP clients use.
 - `etc/secrets.env` holds the server's `KEY=VALUE` lines: `MGMT_TOKEN`,
   `CONSENT_SECRET`. The scheduled runs do not read it: their source keys go in
   `etc/sources.env` (below). The server refuses a secrets file readable by others and
@@ -116,7 +116,7 @@ stop the service before `migrate`, `import` or `counts`.
 instance's `/admin/tokens` routes with the management token from the CLI's
 deployment state, so they work on a server as on Cloudflare. Only the token's
 hash leaves the machine that creates it. A Worker deployed before these
-routes existed gets the old path through Wrangler. To make a token for the
+routes existed gets the old path through `cf d1 query`. To make a token for the
 server's own scheduled runs, run `token create --save-only` on the server as
 `litscout`, with a `~/.config/litscout/state.json` that holds the management
 token and the instance address.
@@ -131,7 +131,7 @@ Health, and `server report`, which sends the server's facts: the footprint
 against the cap, the newest snapshot and the newest run of each timer
 (`housekeep.py --dry-run --status-file logs/server-status.json`). Health
 shows them in a Server tile, and `litscout doctor` checks them instead of
-Wrangler, D1 usage and reconciliation and the 500 MB D1 limit, which do not
+`cf`, D1 usage and reconciliation and the 500 MB D1 limit, which do not
 apply here. The Worker knows it runs on the server because `apps/server` sets
 `LITSCOUT_RUNTIME=server`. Install
 `litscout-daily@.service` and the three timers (01:45 UTC main, 06:30 and
@@ -287,11 +287,13 @@ and keeps fourteen. To restore, stop the service, unpack a snapshot as the new
 
 ## Move data from Cloudflare
 
-1. Export (build machine): set `LITSCOUT_D1` to the database name and
-   `LITSCOUT_WRANGLER_CONFIG` to the deployed `wrangler.jsonc`, then run
-   `apps/server/scripts/export-d1.sh DIR`. It writes the schema, the rows of
-   every plain table, source row counts and the KV entries. It only reads from
-   Cloudflare.
+1. Export (build machine): set `LITSCOUT_D1` (or `LITSCOUT_D1_ID`) and
+   `LITSCOUT_KV_ID` (auto-read from `~/.config/litscout/state.json` when
+   present), then run `apps/server/scripts/export-d1.sh DIR`. It writes the
+   schema, the rows of every plain table, source row counts and the KV entries.
+   It only reads from Cloudflare. Set `CLOUDFLARE_API_TOKEN` and
+   `CLOUDFLARE_ACCOUNT_ID` to use the Cloudflare D1 `/export` API fast path;
+   otherwise it paginates plain tables with `cf d1 query`.
 2. Copy `DIR` to `migration/<stamp>` on the server (owner `litscout`, mode 700).
 3. Import (server, as root): `apps/server/scripts/resync.sh STAMP` imports into
    a new state folder, compares every table's row count with the source,

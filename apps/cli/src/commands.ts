@@ -6,27 +6,38 @@ import {
 import type { VenueTable } from "@litscout/sources/sources/venue";
 import { mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
-import template from "./worker-template.json" with { type: "json" };
+import { stripVTControlCharacters } from "node:util";
 import { privateJson, readState, secureDir, type LocalState } from "./state";
 import { operationalReason } from "./operational-errors";
-import { wranglerLine } from "./runtime";
-import { z } from "zod";
+import { cfLine, type RunOptions } from "./runtime";
 import { UsageError } from "./command-types";
+import { writeBuildOutput, type WorkerDatabaseBinding } from "./build-output";
+import {
+  createdDatabaseId,
+  d1ListArgs,
+  findDatabaseByName,
+  isAuthenticated,
+} from "./d1-runtime";
 import {
   applyMigrations,
   checkMigrationBudget,
   migrationMessages,
   migrationPlan,
 } from "./migration-deploy";
+export interface WorkerDeployBindings {
+  readonly database?: WorkerDatabaseBinding;
+  readonly assetsDir?: string;
+  readonly crons?: readonly string[];
+}
 export interface CliDeps extends SourceKeyDeps {
   workerName?: string;
   workerVars?: Readonly<Record<string, string>>;
   publicUrl?: string;
-  workerConfig?: Record<string, unknown>;
+  workerBindings?: WorkerDeployBindings;
   fetchVenues: () => Promise<VenueTable>;
   dir: string;
   bundlePath: string;
-  run: (args: readonly string[]) => Promise<string>;
+  run: (args: readonly string[], options?: RunOptions) => Promise<string>;
   prompt: (label: string, secret?: boolean) => Promise<string>;
   fetch: typeof fetch;
   print: (text: string) => void;
@@ -40,35 +51,47 @@ const commands = [
   "keys",
   "destroy",
 ];
-function configPath(deps: CliDeps): string {
-  return path.join(deps.dir, "wrangler.jsonc");
-}
-async function writeConfig(deps: CliDeps, state: LocalState): Promise<void> {
-  await privateJson(configPath(deps), {
-    ...template,
-    ...deps.workerConfig,
+async function writeWorkerOutput(
+  deps: CliDeps,
+  state: LocalState,
+  bindings?: WorkerDeployBindings,
+): Promise<void> {
+  const effective = bindings ?? deps.workerBindings;
+  await writeBuildOutput({
+    dir: deps.dir,
+    bundlePath: deps.bundlePath,
     name: state.name,
-    main: deps.bundlePath,
-    vars: {
-      ...deps.workerVars,
-      PUBLIC_URL:
-        deps.publicUrl ?? state.endpoint ?? "https://not-configured.invalid",
-    },
-    kv_namespaces: [{ binding: "OAUTH_KV", id: state.namespaceId }],
+    publicUrl:
+      deps.publicUrl ?? state.endpoint ?? "https://not-configured.invalid",
+    namespaceId: state.namespaceId,
+    vars: deps.workerVars,
+    database: effective?.database,
+    assetsDir: effective?.assetsDir,
+    crons: effective?.crons,
   });
 }
-async function upload(
+/** Extract the deployed HTTPS origin from `cf deploy` stdout/stderr (including clack/ANSI prefixes). */
+export function extractDeploymentUrl(output: string): string | undefined {
+  const clean = stripVTControlCharacters(output);
+  let found: string | undefined;
+  for (const line of clean.split(/\r?\n/)) {
+    const stripped = line.replace(/^[\s│┃├┝┠┣└┕┖┗┌─━●○◆◇■□✓✔•]+/, "").trim();
+    if (/^https:\/\/[^\s"'<>]+$/.test(stripped)) {
+      found = stripped.replace(/\/$/, "");
+    }
+  }
+  return found;
+}
+async function withSecretFile<T>(
   deps: CliDeps,
-  secrets: Record<string, string>,
-  put = (file: string) =>
-    deps.run(["secret", "bulk", file, "--config", configPath(deps)]),
-): Promise<void> {
-  if (!Object.keys(secrets).length) return;
+  payload: unknown,
+  use: (file: string) => Promise<T>,
+): Promise<T> {
   const directory = await mkdtemp(path.join(deps.dir, "secrets-"));
   const file = path.join(directory, "secrets.json");
   try {
-    await privateJson(file, secrets);
-    await put(file);
+    await privateJson(file, payload);
+    return await use(file);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -95,89 +118,89 @@ async function deploymentState(deps: CliDeps): Promise<LocalState> {
   await privateJson(path.join(deps.dir, "state.json"), state);
   return state;
 }
-const databases = z.array(
-  z.object({ name: z.string(), uuid: z.string().regex(/^[a-zA-Z0-9-]+$/) }),
-);
-type DatabaseBindings = (uuid: string) => Record<string, unknown>;
-const findDatabase = (raw: string, name: string) =>
-  databases.parse(JSON.parse(raw)).find((row) => row.name === name)?.uuid;
+type DatabaseBindings = (uuid: string) => WorkerDeployBindings;
 
 function deploymentSteps(
   deps: CliDeps,
   bindDatabase?: DatabaseBindings,
   allowOverBudget = false,
 ) {
-  const config = configPath(deps);
   const name = deps.workerName ?? "WORKER_NAME";
   const database = name + "-db";
   let uuid: string | undefined;
   let needsLogin = false;
   let state: LocalState;
   let endpoint: string;
-  let workerConfig = deps.workerConfig;
+  let workerBindings = deps.workerBindings;
   let migrations: Awaited<ReturnType<typeof migrationPlan>>;
   // Preview and execution traverse this same list. Only execution resolves
-  // deployment state and substitutes generated values in Wrangler arguments.
+  // deployment state and substitutes generated values in cf arguments.
   const steps: { line?: string; execute?: () => Promise<void> }[] = [];
-  const wrangler = (
+  const cf = (
     args: string[],
     execute: (
-      run: (substitute?: Record<string, string>) => Promise<string>,
+      run: (
+        substitute?: Record<string, string>,
+        options?: RunOptions,
+      ) => Promise<string>,
     ) => Promise<void>,
     note?: string,
   ) => {
     steps.push({
-      line: wranglerLine(args) + (note ? " # " + note : ""),
+      line: cfLine(args) + (note ? " # " + note : ""),
       execute: () =>
-        execute((substitute) =>
+        execute((substitute, options) =>
           deps.run(
             substitute
               ? args.map((arg) =>
                   Object.hasOwn(substitute, arg) ? substitute[arg]! : arg,
                 )
               : args,
+            options,
           ),
         ),
     });
   };
   if (bindDatabase) {
-    wrangler(["whoami"], async (run) => {
+    cf(["auth", "whoami", "--json"], async (run) => {
       const identity = await run().catch(() => "");
-      if (!identity.trim() || /not (?:logged|authenticated)/i.test(identity))
-        throw new UsageError("Run pnpm exec wrangler login before deploying.");
+      if (!isAuthenticated(identity))
+        throw new UsageError("Run pnpm exec cf auth login before deploying.");
     });
-    wrangler(["d1", "list", "--json"], async (run) => {
-      uuid = findDatabase(await run(), database);
+    cf(d1ListArgs(database), async (run) => {
+      uuid = await findDatabaseByName(deps, database, await run());
       migrations = await migrationPlan(deps, uuid);
       checkMigrationBudget(migrations, allowOverBudget);
       migrationMessages(migrations, allowOverBudget).forEach(deps.print);
     });
-    wrangler(
-      ["d1", "create", database, "--no-update-config"],
+    cf(
+      ["d1", "create", "--name", database],
       async (run) => {
-        if (!uuid) await run();
+        if (!uuid) uuid = createdDatabaseId(await run());
       },
       "only if missing",
     );
-    wrangler(
-      ["d1", "list", "--json"],
+    cf(
+      d1ListArgs(database),
       async (run) => {
-        const id = uuid ?? findDatabase(await run(), database);
+        const id =
+          uuid ?? (await findDatabaseByName(deps, database, await run()));
         if (!id)
           throw new UsageError(
-            "Wrangler did not return the new database; retry deploy",
+            "cf did not return the new database; retry deploy",
           );
-        workerConfig = bindDatabase(id);
+        uuid = id;
+        workerBindings = bindDatabase(id);
       },
       "after creation",
     );
   }
-  wrangler(
-    ["whoami"],
+  cf(
+    ["auth", "whoami", "--json"],
     async (run) => {
       await secureDir(deps.dir);
       try {
-        needsLogin = /not (?:logged|authenticated)/i.test(await run());
+        needsLogin = !isAuthenticated(await run());
       } catch {
         needsLogin = true;
       }
@@ -185,55 +208,58 @@ function deploymentSteps(
     bindDatabase ? "recheck before MCP provisioning" : undefined,
   );
   const retry = "if the recheck fails";
-  wrangler(
-    ["login"],
+  cf(
+    ["auth", "login"],
     async (run) => {
       if (needsLogin) await run();
     },
     retry,
   );
-  wrangler(
-    ["whoami"],
+  cf(
+    ["auth", "whoami", "--json"],
     async (run) => {
       if (needsLogin) await run();
     },
     retry,
   );
   const namespace = name + "-oauth";
-  wrangler(
-    ["kv", "namespace", "create", namespace, "--no-update-config"],
+  cf(
+    ["kv", "namespaces", "create", "--title", namespace],
     async (run) => {
       state = await deploymentState(deps);
+      if (uuid && state.databaseId !== uuid) {
+        state = { ...state, databaseId: uuid };
+        await privateJson(path.join(deps.dir, "state.json"), state);
+      }
       if (state.namespaceId) return;
       const result = await run({ [namespace]: state.name + "-oauth" });
       const namespaceId = result.match(/"id"\s*:\s*"([\w-]+)"/)?.[1];
-      if (!namespaceId)
-        throw new Error("Wrangler did not return a KV namespace id");
+      if (!namespaceId) throw new Error("cf did not return a KV namespace id");
       state = { ...state, namespaceId };
       await privateJson(path.join(deps.dir, "state.json"), state);
     },
     "if no OAuth namespace is recorded for this Worker",
   );
-  steps.push({ execute: () => writeConfig({ ...deps, workerConfig }, state) });
+  steps.push({
+    execute: () => writeWorkerOutput(deps, state, workerBindings),
+  });
   if (bindDatabase)
     steps.push({
-      line: "# Apply the listed D1 migrations with Wrangler and charge the daily write budget.",
-      execute: () =>
-        applyMigrations(deps, database, migrations, allowOverBudget, config),
+      line: "# Apply the listed D1 migrations with cf and charge the daily write budget.",
+      execute: () => applyMigrations(deps, uuid!, migrations, allowOverBudget),
     });
   const venuesFile = path.join(deps.dir, "venues.json");
   const namespacePlaceholder = "KV_NAMESPACE_ID";
-  wrangler(
+  cf(
     [
       "kv",
-      "key",
+      "keys",
       "put",
       "litscout:venues",
-      "--path",
+      "--file",
       venuesFile,
       "--namespace-id",
       namespacePlaceholder,
-      "--remote",
     ],
     async (run) => {
       let venueStep = "download";
@@ -252,11 +278,18 @@ function deploymentSteps(
     "after fetching and saving CCF and ICORE tables",
   );
   const secretFile = "PRIVATE_TEMP_FILE";
-  wrangler(
-    ["secret", "bulk", secretFile, "--config", config],
+  const deploySecretsArgs = [
+    "deploy",
+    "--prebuilt",
+    "--no-provision",
+    "--secrets-file",
+    secretFile,
+  ];
+  cf(
+    deploySecretsArgs,
     async (run) => {
       // Keep source keys only in the short-lived private upload file.
-      await upload(
+      const output = await withSecretFile(
         deps,
         {
           ...(await sourceKeys(deps)),
@@ -265,10 +298,23 @@ function deploymentSteps(
             ? { CONSENT_SECRET: state.consentSecret }
             : {}),
         },
-        (file) => run({ [secretFile]: file }),
+        (file) =>
+          run({ [secretFile]: file }, { cwd: deps.dir, includeStderr: true }),
       );
+      const resolved = extractDeploymentUrl(output) ?? state.endpoint;
+      if (!resolved)
+        throw new Error(
+          "Deployment URL missing; local state preserved for retry.",
+        );
+      endpoint = resolved;
+      state = {
+        ...state,
+        endpoint: deps.publicUrl ?? endpoint,
+        ...(uuid ? { databaseId: uuid } : {}),
+      };
+      await writeWorkerOutput(deps, state, workerBindings);
     },
-    "creates a draft Worker if absent",
+    "upload Worker, assets, and secrets atomically",
   );
   const mode = deps.sourceKeyMode;
   const keys =
@@ -280,25 +326,10 @@ function deploymentSteps(
   steps.push({
     line: `# Upload MGMT_TOKEN, CONSENT_SECRET on first setup, and ${keys}. Remove the temporary file afterward.`,
   });
-  const deployArgs = ["deploy", "--config", config];
-  wrangler(deployArgs, async (run) => {
-    const output = await run();
-    const resolved =
-      [...output.matchAll(/(?:^|\n)\s*(https:\/\/[^\s"'<>]+)\s*(?=\n|$)/g)]
-        .at(-1)?.[1]
-        ?.replace(/\/$/, "") ?? state.endpoint;
-    if (!resolved)
-      throw new Error(
-        "Deployment URL missing; local state preserved for retry.",
-      );
-    endpoint = resolved;
-    state = { ...state, endpoint: deps.publicUrl ?? endpoint };
-    await writeConfig({ ...deps, workerConfig }, state);
-  });
-  wrangler(
-    deployArgs,
+  cf(
+    ["deploy", "--prebuilt", "--no-provision"],
     async (run) => {
-      await run();
+      await run(undefined, { cwd: deps.dir });
       await privateJson(path.join(deps.dir, "state.json"), {
         ...state,
         consentSecret: undefined,
@@ -319,14 +350,11 @@ export async function deployWorker(
   const steps = deploymentSteps(deps, bindDatabase, allowOverBudget);
   if (dryRun) {
     const database = deps.workerName + "-db";
-    const uuid = findDatabase(
-      await deps.run(["d1", "list", "--json"]).catch(() => {
-        throw new UsageError(
-          "Wrangler could not list D1 databases. Check your Cloudflare authentication before previewing deploy.",
-        );
-      }),
-      database,
-    );
+    const uuid = await findDatabaseByName(deps, database).catch(() => {
+      throw new UsageError(
+        "cf could not list D1 databases. Check your Cloudflare authentication before previewing deploy.",
+      );
+    });
     const plan = await migrationPlan(deps, uuid);
     return {
       commands: [
@@ -399,7 +427,30 @@ export async function runCli(
   }
   const state = await readState(deps.dir);
   if (command === "keys") {
-    await upload(deps, await sourceKeys(deps));
+    const secrets = await sourceKeys(deps);
+    if (Object.keys(secrets).length) {
+      await withSecretFile(
+        deps,
+        {
+          secrets: Object.fromEntries(
+            Object.entries(secrets).map(([k, text]) => [
+              k,
+              { type: "secret_text", text },
+            ]),
+          ),
+        },
+        (file) =>
+          deps.run([
+            "workers",
+            "secrets",
+            "bulk-edit",
+            "--worker",
+            state.name,
+            "--file",
+            file,
+          ]),
+      );
+    }
     deps.print("Source keys updated.");
     return;
   }
@@ -411,17 +462,21 @@ export async function runCli(
       deps.print("Cancelled.");
       return;
     }
-    await deps.run(["delete", "--config", configPath(deps), "--force"]);
+    await deps.run(["workers", "delete", state.name, "--force"]);
     if (state.namespaceId)
       await deps.run([
         "kv",
-        "namespace",
+        "namespaces",
         "delete",
-        "--namespace-id",
         state.namespaceId,
+        "--force",
       ]);
     await rm(path.join(deps.dir, "state.json"));
-    await rm(configPath(deps), { force: true });
+    await rm(path.join(deps.dir, ".cloudflare"), {
+      recursive: true,
+      force: true,
+    });
+    await rm(path.join(deps.dir, "wrangler.jsonc"), { force: true });
     deps.print("Deployment removed.");
     return;
   }

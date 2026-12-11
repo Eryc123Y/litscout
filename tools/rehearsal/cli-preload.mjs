@@ -1,4 +1,4 @@
-// Loaded only by the rehearsal's built CLI and its Wrangler child process.
+// Loaded only by the rehearsal's built CLI and its cf child process.
 import assert from "node:assert/strict";
 
 assert.equal(process.env.NODE_ENV, "test");
@@ -53,16 +53,26 @@ globalThis.Date = new Proxy(Date, {
     name === "now" ? () => instant : Reflect.get(DateClass, name, receiver),
 });
 
-if (/\/wrangler\/bin\/wrangler\.js$/.test(process.argv[1] ?? "")) {
-  const [command, subcommand] = process.argv.slice(2);
+if (/\/cf\/bin\/cf$/.test(process.argv[1] ?? "")) {
+  const [command, subcommand, ...rest] = process.argv.slice(2);
   let result;
-  if (command === "--version") result = "4.151.0";
-  else if (command === "whoami") result = "Authenticated fixture account";
-  else if (command === "d1" && subcommand === "info")
-    result = '{"database_size":0,"rows_read_24h":0,"rows_written_24h":0}';
-  else if (command === "d1" && subcommand === "execute")
+  if (command === "--version") result = "1.1.0";
+  else if (command === "auth" && subcommand === "whoami")
+    result = '{"authenticated":true}';
+  else if (command === "d1" && subcommand === "list") {
+    const nameIndex = rest.indexOf("--name");
+    const dbName = nameIndex >= 0 ? rest[nameIndex + 1] : "litscout-db";
+    result = JSON.stringify([
+      { name: dbName, uuid: "00000000-0000-4000-8000-000000000001" },
+    ]);
+  } else if (command === "d1" && subcommand === "get")
+    result = '{"uuid":"00000000-0000-4000-8000-000000000001","file_size":0}';
+  else if (command === "d1" && subcommand === "insights")
+    result =
+      '[{"database_id":"00000000-0000-4000-8000-000000000001","rows_read":0,"rows_written":0}]';
+  else if (command === "d1" && subcommand === "query")
     result = '[{"results":[]}]';
-  else throw new Error("Unexpected Wrangler command in offline rehearsal");
+  else throw new Error("Unexpected cf command in offline rehearsal");
   process.stdout.write(result + "\n", () => process.exit(0));
   // Keep the real entry point from running while stdout drains.
   await new Promise(() => {});

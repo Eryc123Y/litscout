@@ -45,8 +45,12 @@ async function harness() {
       },
       templateDir: path.resolve("templates/self-host"),
       bundlePath: path.resolve("packages/db/worker.js"),
-      nodeVersion: "22.13.0",
-      run: vi.fn(async (_args: readonly string[]) => '[{"results":[]}]'),
+      nodeVersion: "22.23.0",
+      run: vi.fn(async (args: readonly string[]) =>
+        args[0] === "d1" && args[1] === "list"
+          ? JSON.stringify([{ name: "sample-db", uuid: "synthetic-db" }])
+          : '[{"results":[]}]',
+      ),
       fetch: vi.fn(async (input: RequestInfo | URL) => doctorResponse(input)),
       fetchVenues: vi.fn(async () => ({
         downloaded_at: "2026-11-17",
@@ -137,7 +141,7 @@ it("creates expiring tokens, defaults to no expiry, and never sends plaintext to
     7 * 86400000,
   );
   expect(JSON.stringify(h.deps.run.mock.calls)).not.toContain(row.token);
-  expect(h.deps.run.mock.calls[0]?.[0].join(" ")).toContain(row.expiresAt);
+  expect(h.deps.run.mock.calls.at(-1)?.[0].join(" ")).toContain(row.expiresAt);
   expect(
     await runCommand(
       ["token", "create", "--scopes", "read", "--name", "permanent", "--json"],
@@ -167,7 +171,6 @@ it("creates expiring tokens, defaults to no expiry, and never sends plaintext to
 });
 it("saves a token without printing it with --save-only, for agents whose output is logged", async () => {
   const h = await harness();
-  h.deps.run.mockResolvedValue('[{"results":[]}]');
   for (const json of [true, false]) {
     const before = h.out.length;
     expect(
@@ -243,7 +246,9 @@ it("serialises two creates and stores both before their remote inserts", async (
   const gate = new Promise<void>((resolve) => {
     release = resolve;
   });
-  h.deps.run.mockImplementation(async () => {
+  h.deps.run.mockImplementation(async (args) => {
+    if (args[0] === "d1" && args[1] === "list")
+      return JSON.stringify([{ name: "sample-db", uuid: "synthetic-db" }]);
     const stored = JSON.parse(
       await readFile(path.join(h.dir, "credentials.json"), "utf8"),
     );
@@ -315,12 +320,21 @@ it("doctor warns for soon-expiring and old permanent tokens and reports Access s
   await mkdir(path.join(h.dir, "vault"));
   h.deps.run.mockImplementation(async (args) =>
     args[0] === "--version"
-      ? "4.151.0"
-      : args[0] === "whoami"
-        ? "private identity"
-        : args[1] === "info"
-          ? JSON.stringify({ database_size: 100 })
-          : JSON.stringify([{ results: rows }]),
+      ? "1.1.0"
+      : args[0] === "auth" && args[1] === "whoami"
+        ? '{"authenticated":true,"email":"private identity"}'
+        : args[0] === "d1" && args[1] === "list"
+          ? JSON.stringify([
+              {
+                name: "sample-db",
+                uuid: "0522bdb2-8b4a-45d5-bae9-ef29cbfbdf03",
+              },
+            ])
+          : args[0] === "d1" && args[1] === "get"
+            ? JSON.stringify({ file_size: 100 })
+            : args[0] === "d1" && args[1] === "insights"
+              ? "[]"
+              : JSON.stringify([{ results: rows }]),
   );
   expect(await runCommand(["doctor", "--json"], h.deps)).toBe(0);
   const data = JSON.parse(h.out[0]!).data;
@@ -346,14 +360,15 @@ it("deploys validated Access vars and doctor recognises a complete configuration
       },
     });
   h.deps.run.mockImplementation(async (args) => {
-    if (args[0] === "whoami") return "Authenticated";
+    if (args[0] === "auth" && args[1] === "whoami")
+      return '{"authenticated":true}';
     if (args[0] === "deploy") return "https://sample.example";
-    if (args[1] === "list")
+    if (args[0] === "d1" && args[1] === "list")
       return JSON.stringify([
         { name: "sample-db", uuid: "synthetic-database" },
       ]);
-    if (args[1] === "execute")
-      return args[args.indexOf("--command") + 1]?.startsWith(
+    if (args[0] === "d1" && args[1] === "query")
+      return args[args.indexOf("--sql") + 1]?.startsWith(
         "SELECT 0 AS used, 80000 AS cap",
       )
         ? '[{"results":[{"used":0,"cap":80000}]}]'
@@ -361,21 +376,27 @@ it("deploys validated Access vars and doctor recognises a complete configuration
     return args.includes("create") ? '{"id":"synthetic-namespace"}' : "OK";
   });
   expect(await runCommand(["deploy", "--json"], h.deps)).toBe(0);
+  const { workerConfigPath } = await import("../src/build-output");
   expect(
-    JSON.parse(await readFile(path.join(h.dir, "wrangler.jsonc"), "utf8")).vars,
+    JSON.parse(await readFile(workerConfigPath(h.dir), "utf8")).env,
   ).toMatchObject({
-    ACCESS_TEAM_DOMAIN: "your-team.cloudflareaccess.com",
-    ACCESS_AUD: "EXAMPLE_AUD",
+    ACCESS_TEAM_DOMAIN: {
+      type: "text",
+      value: "your-team.cloudflareaccess.com",
+    },
+    ACCESS_AUD: { type: "text", value: "EXAMPLE_AUD" },
   });
   await mkdir(path.join(h.dir, "vault"));
   h.deps.run.mockImplementation(async (args) =>
     args[0] === "--version"
-      ? "4.151.0"
-      : args[0] === "whoami"
-        ? "Authenticated"
-        : args[1] === "info"
+      ? "1.1.0"
+      : args[0] === "auth" && args[1] === "whoami"
+        ? '{"authenticated":true}'
+        : args[0] === "d1" && args[1] === "get"
           ? "{}"
-          : '[{"results":[]}]',
+          : args[0] === "d1" && args[1] === "insights"
+            ? "[]"
+            : '[{"results":[]}]',
   );
   expect(await runCommand(["doctor", "--json"], h.deps)).toBe(0);
   expect(JSON.parse(h.out.at(-1)!).data.access.configured).toBe(true);
@@ -410,6 +431,8 @@ it("a failed concurrent insert cannot remove the other newly saved token", async
     release = resolve;
   });
   h.deps.run.mockImplementation(async (args) => {
+    if (args[0] === "d1" && args[1] === "list")
+      return JSON.stringify([{ name: "sample-db", uuid: "synthetic-db" }]);
     if (++arrived === 2) release();
     await gate;
     if (args.join(" ").includes("'failed'"))

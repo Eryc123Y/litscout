@@ -18,12 +18,14 @@
     "test:live": "vitest run --config vitest.live.config.ts"
   },
   "dependencies": {
+    "@cloudflare/build-output-utils": "1.0.2",
     "@litscout/core": "workspace:*",
     "@litscout/db": "workspace:*",
     "@litscout/mcp": "workspace:*",
     "@litscout/pipeline": "workspace:*",
     "@litscout/sources": "workspace:*",
     "@litscout/sync": "workspace:*",
+    "cf": "1.1.0",
     "csv-parse": "^7.0.3",
     "jiti": "^2.0.0",
     "mdast-util-from-markdown": "2.1.0",

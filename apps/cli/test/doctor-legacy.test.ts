@@ -18,7 +18,9 @@ it("reports the configured legacy window, a missing repository and a finished wi
       cwd: dir,
       dir,
       run: vi.fn(async ([command]) =>
-        command === "--version" ? "4.151.0" : "Not logged in",
+        command === "--version"
+          ? "1.1.0"
+          : '{"authenticated":false,"error":"Not logged in"}',
       ),
       flow: { token: "fixture", preflight: async () => ({ usable: true }) },
       fetch: async (input: URL) => doctorResponse(input),

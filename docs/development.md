@@ -5,7 +5,7 @@ with the [README](../README.md).
 
 ## Setup
 
-LitScout needs Node 22.13 or later (`.nvmrc` selects Node 22) and the pnpm
+LitScout needs Node 22.23 or later (`.nvmrc` selects Node 22) and the pnpm
 version in [`package.json`](../package.json).
 
 ```sh

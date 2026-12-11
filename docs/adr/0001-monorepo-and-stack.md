@@ -7,6 +7,11 @@ The Actions workflow runs the same command; since the repository became
 public (2026-11-25) it does so on every pull request and push to `main`. The original
 M0 CI decision is recorded below. [Merge checks](../self-host.md#checks-before-merging)
 
+**2026-12-11 update.** Replaced Wrangler with the Cloudflare CLI (`cf` 1.1.0),
+deploying via Build Output Specification v1 (`cf deploy --prebuilt`) and `cf`
+D1/KV/Workers subcommands, and bumped the minimum Node version to 22.23 and
+Miniflare to 5.20261207.0 in lockstep.
+
 ## Decision
 
 Use pnpm workspaces, TypeScript 5.9 strict mode, ESM and Node ≥22.13. Package imports cross workspace boundaries through package names. Separate reusable paper/source/database/MCP code from the Worker, CLI and web app.

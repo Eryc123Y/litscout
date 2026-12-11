@@ -55,20 +55,9 @@ export function deploymentOptions(args: readonly string[]) {
 function deploymentBindings(bundlePath: string, name: string, uuid: string) {
   const base = path.dirname(bundlePath);
   return {
-    d1_databases: [
-      {
-        binding: "DB",
-        database_name: `${name}-db`,
-        database_id: uuid,
-        migrations_dir: path.join(base, "migrations"),
-      },
-    ],
-    assets: {
-      directory: path.join(base, "web"),
-      binding: "ASSETS",
-      run_worker_first: true,
-    },
-    triggers: { crons: ["0 2 * * *"] },
+    database: { name: `${name}-db`, id: uuid },
+    assetsDir: path.join(base, "web"),
+    crons: ["0 2 * * *"],
   };
 }
 export async function deployCommand(
