@@ -100,7 +100,9 @@ it("prints the deployment plan after a read-only database lookup", async () => {
   expect(JSON.stringify(result)).toContain("kv namespaces create");
   expect(JSON.stringify(result)).toContain("--secrets-file");
   expect(JSON.stringify(result)).toContain("deploy --prebuilt");
-  expect(h.deps.run.mock.calls).toEqual([[["d1", "list"]]]);
+  expect(h.deps.run.mock.calls).toEqual([
+    [["d1", "list", "--name", "custom-db", "--per-page", "100"]],
+  ]);
   expect(h.deps.fetch).not.toHaveBeenCalled();
 });
 it("creates a token once, sends only its hash to D1, and writes mode 600 credentials", async () => {
@@ -264,7 +266,9 @@ it.each([false, true])(
       ),
     ).toBe(0);
     const plan: string[] = JSON.parse(h.out[0]!).data.commands;
-    expect(h.deps.run.mock.calls).toEqual([[["d1", "list"]]]);
+    expect(h.deps.run.mock.calls).toEqual([
+      [["d1", "list", "--name", "custom-db", "--per-page", "100"]],
+    ]);
     h.deps.run.mockClear();
     lists = 0;
     expect(h.deps.prompt).not.toHaveBeenCalled();

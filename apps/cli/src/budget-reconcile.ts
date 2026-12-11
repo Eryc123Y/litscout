@@ -61,13 +61,12 @@ function parseInsightsRow(raw: string, uuid: string, databaseName: string) {
           ? (parsed as { result: unknown[] }).result
           : [];
     const rows = z.array(insightRowSchema).parse(list);
-    return (
-      rows.find(
-        (row) =>
-          row.database_id === uuid ||
-          row.database_name === databaseName ||
-          row.name === databaseName,
-      ) ?? rows[0]
+    const byId = rows.find((row) => row.database_id === uuid);
+    if (byId) return byId;
+    return rows.find(
+      (row) =>
+        !row.database_id &&
+        (row.database_name === databaseName || row.name === databaseName),
     );
   } catch {
     return undefined;

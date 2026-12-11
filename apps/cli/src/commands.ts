@@ -6,12 +6,18 @@ import {
 import type { VenueTable } from "@litscout/sources/sources/venue";
 import { mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { privateJson, readState, secureDir, type LocalState } from "./state";
 import { operationalReason } from "./operational-errors";
 import { cfLine, type RunOptions } from "./runtime";
 import { UsageError } from "./command-types";
 import { writeBuildOutput, type WorkerDatabaseBinding } from "./build-output";
-import { createdDatabaseId, findDatabase, isAuthenticated } from "./d1-runtime";
+import {
+  createdDatabaseId,
+  d1ListArgs,
+  findDatabaseByName,
+  isAuthenticated,
+} from "./d1-runtime";
 import {
   applyMigrations,
   checkMigrationBudget,
@@ -63,6 +69,18 @@ async function writeWorkerOutput(
     assetsDir: effective?.assetsDir,
     crons: effective?.crons,
   });
+}
+/** Extract the deployed HTTPS origin from `cf deploy` stdout/stderr (including clack/ANSI prefixes). */
+export function extractDeploymentUrl(output: string): string | undefined {
+  const clean = stripVTControlCharacters(output);
+  let found: string | undefined;
+  for (const line of clean.split(/\r?\n/)) {
+    const stripped = line.replace(/^[\s│┃├┝┠┣└┕┖┗┌─━●○◆◇■□✓✔•]+/, "").trim();
+    if (/^https:\/\/[^\s"'<>]+$/.test(stripped)) {
+      found = stripped.replace(/\/$/, "");
+    }
+  }
+  return found;
 }
 async function withSecretFile<T>(
   deps: CliDeps,
@@ -149,8 +167,8 @@ function deploymentSteps(
       if (!isAuthenticated(identity))
         throw new UsageError("Run pnpm exec cf auth login before deploying.");
     });
-    cf(["d1", "list"], async (run) => {
-      uuid = findDatabase(await run(), database);
+    cf(d1ListArgs(database), async (run) => {
+      uuid = await findDatabaseByName(deps, database, await run());
       migrations = await migrationPlan(deps, uuid);
       checkMigrationBudget(migrations, allowOverBudget);
       migrationMessages(migrations, allowOverBudget).forEach(deps.print);
@@ -163,9 +181,10 @@ function deploymentSteps(
       "only if missing",
     );
     cf(
-      ["d1", "list"],
+      d1ListArgs(database),
       async (run) => {
-        const id = uuid ?? findDatabase(await run(), database);
+        const id =
+          uuid ?? (await findDatabaseByName(deps, database, await run()));
         if (!id)
           throw new UsageError(
             "cf did not return the new database; retry deploy",
@@ -279,12 +298,10 @@ function deploymentSteps(
             ? { CONSENT_SECRET: state.consentSecret }
             : {}),
         },
-        (file) => run({ [secretFile]: file }, { cwd: deps.dir }),
+        (file) =>
+          run({ [secretFile]: file }, { cwd: deps.dir, includeStderr: true }),
       );
-      const resolved =
-        [...output.matchAll(/(?:^|\n)\s*(https:\/\/[^\s"'<>]+)\s*(?=\n|$)/g)]
-          .at(-1)?.[1]
-          ?.replace(/\/$/, "") ?? state.endpoint;
+      const resolved = extractDeploymentUrl(output) ?? state.endpoint;
       if (!resolved)
         throw new Error(
           "Deployment URL missing; local state preserved for retry.",
@@ -333,14 +350,11 @@ export async function deployWorker(
   const steps = deploymentSteps(deps, bindDatabase, allowOverBudget);
   if (dryRun) {
     const database = deps.workerName + "-db";
-    const uuid = findDatabase(
-      await deps.run(["d1", "list"]).catch(() => {
-        throw new UsageError(
-          "cf could not list D1 databases. Check your Cloudflare authentication before previewing deploy.",
-        );
-      }),
-      database,
-    );
+    const uuid = await findDatabaseByName(deps, database).catch(() => {
+      throw new UsageError(
+        "cf could not list D1 databases. Check your Cloudflare authentication before previewing deploy.",
+      );
+    });
     const plan = await migrationPlan(deps, uuid);
     return {
       commands: [

@@ -33,24 +33,65 @@ function unwrapResult(parsed: unknown): unknown {
   return parsed;
 }
 
+export const D1_LIST_PER_PAGE = 100;
+const D1_LIST_MAX_PAGES = 50;
+
 /** Parse `cf auth whoami --json` (or legacy plain-text output) without exposing identity fields. */
 export function isAuthenticated(raw: string): boolean {
   const trimmed = raw.trim();
   if (!trimmed) return false;
   try {
-    const parsed = JSON.parse(trimmed) as { authenticated?: unknown };
-    if (typeof parsed?.authenticated === "boolean") return parsed.authenticated;
+    const parsed = JSON.parse(trimmed) as {
+      authenticated?: unknown;
+      tokenValid?: unknown;
+    };
+    if (typeof parsed?.authenticated === "boolean")
+      return parsed.authenticated && parsed.tokenValid !== false;
   } catch {
     // Plain-text fallback for non-JSON responses.
   }
   return !/not (?:logged|authenticated)|not currently logged/i.test(trimmed);
 }
 
+/** Parse one page of `cf d1 list` output. */
+export function parseDatabaseList(raw: string) {
+  return databasesSchema.parse(unwrapResult(JSON.parse(raw)));
+}
+
 /** Parse `cf d1 list` output and return the UUID for an exact database name. */
 export function findDatabase(raw: string, name: string): string | undefined {
-  return databasesSchema
-    .parse(unwrapResult(JSON.parse(raw)))
-    .find((row) => row.name === name)?.uuid;
+  return parseDatabaseList(raw).find((row) => row.name === name)?.uuid;
+}
+
+export function d1ListArgs(name: string, page?: number): string[] {
+  return [
+    "d1",
+    "list",
+    "--name",
+    name,
+    "--per-page",
+    String(D1_LIST_PER_PAGE),
+    ...(page && page > 1 ? ["--page", String(page)] : []),
+  ];
+}
+
+/** Search `cf d1 list --name` across pages until an exact name match is found or pages end. */
+export async function findDatabaseByName(
+  deps: Pick<CliDeps, "run">,
+  name: string,
+  firstPageRaw?: string,
+): Promise<string | undefined> {
+  const firstRaw = firstPageRaw ?? (await deps.run(d1ListArgs(name)));
+  const firstPage = parseDatabaseList(firstRaw);
+  const firstMatch = firstPage.find((row) => row.name === name)?.uuid;
+  if (firstMatch || firstPage.length < D1_LIST_PER_PAGE) return firstMatch;
+  for (let page = 2; page <= D1_LIST_MAX_PAGES; page++) {
+    const rows = parseDatabaseList(await deps.run(d1ListArgs(name, page)));
+    const match = rows.find((row) => row.name === name)?.uuid;
+    if (match) return match;
+    if (rows.length < D1_LIST_PER_PAGE) return undefined;
+  }
+  return undefined;
 }
 
 /** Parse `cf d1 create --name <db>` output and extract its UUID if present. */
@@ -65,7 +106,7 @@ export function createdDatabaseId(raw: string): string | undefined {
   return undefined;
 }
 
-/** Resolve a D1 database UUID from saved state first, falling back to `cf d1 list`. */
+/** Resolve a D1 database UUID from saved state first, falling back to paginated `cf d1 list`. */
 export async function resolveDatabaseId(
   deps: Pick<CliDeps, "dir" | "run">,
   databaseName: string,
@@ -74,8 +115,7 @@ export async function resolveDatabaseId(
   if (state?.databaseId && `${state.name}-db` === databaseName) {
     return state.databaseId;
   }
-  const raw = await deps.run(["d1", "list", "--name", databaseName]);
-  return findDatabase(raw, databaseName);
+  return findDatabaseByName(deps, databaseName);
 }
 
 export function d1QueryArgs(databaseId: string, sql: string): string[] {

@@ -6,6 +6,7 @@ import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
 export interface RunOptions {
   cwd?: string;
+  includeStderr?: boolean;
 }
 export function cfLine(args: readonly string[]) {
   return ["cf", ...args]
@@ -14,7 +15,7 @@ export function cfLine(args: readonly string[]) {
     )
     .join(" ");
 }
-/** cf stdout is captured, never forwarded (secret upload errors may echo input). */
+/** cf output is captured, never forwarded (secret upload errors may echo input). */
 export function runCf(
   args: readonly string[],
   options?: RunOptions,
@@ -38,10 +39,13 @@ export function runCf(
       },
     );
     let output = "";
+    let stderrOutput = "";
     child.stdout.on("data", (chunk) => {
       output += String(chunk);
     });
-    child.stderr.resume();
+    child.stderr.on("data", (chunk) => {
+      if (options?.includeStderr) stderrOutput += String(chunk);
+    });
     child.once("error", (error: NodeJS.ErrnoException) =>
       reject(
         Object.assign(new Error("Unable to start cf"), {
@@ -49,18 +53,24 @@ export function runCf(
         }),
       ),
     );
-    child.once("close", (code) =>
-      code === 0
-        ? resolve(output)
-        : reject(
-            Object.assign(
-              new Error(
-                `cf ${args[0]} failed; check your local authentication and configuration.`,
-              ),
-              { code },
-            ),
+    child.once("close", (code) => {
+      if (code === 0) {
+        if (options?.includeStderr && stderrOutput) {
+          resolve(output ? `${output}\n${stderrOutput}` : stderrOutput);
+          return;
+        }
+        resolve(output);
+        return;
+      }
+      reject(
+        Object.assign(
+          new Error(
+            `cf ${args[0]} failed; check your local authentication and configuration.`,
           ),
-    );
+          { code },
+        ),
+      );
+    });
   });
 }
 export async function prompt(

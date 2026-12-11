@@ -56,6 +56,36 @@ it("R6 preserves cf exit codes while redacting captured diagnostics", async () =
   child.emit("close", 42);
   await expect(result).rejects.toMatchObject({ code: 42 });
 });
+it("captures stderr when includeStderr is enabled while still redacting stderr on errors", async () => {
+  const okChild = Object.assign(new EventEmitter(), {
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+  });
+  mocked.spawn.mockReturnValueOnce(okChild);
+  const ok = runCf(["deploy", "--prebuilt"], {
+    cwd: "/tmp/example",
+    includeStderr: true,
+  });
+  okChild.stderr.write("│  https://litscout.example.workers.dev\n");
+  okChild.emit("close", 0);
+  expect(await ok).toContain("https://litscout.example.workers.dev");
+
+  const failChild = Object.assign(new EventEmitter(), {
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+  });
+  mocked.spawn.mockReturnValueOnce(failChild);
+  const failed = runCf(["deploy", "--prebuilt", "--secrets-file", "s.json"], {
+    includeStderr: true,
+  });
+  failChild.stderr.write("secret-value-must-not-leak");
+  failChild.emit("close", 1);
+  await expect(failed).rejects.toSatisfy(
+    (err: Error) =>
+      err.message.includes("cf deploy failed") &&
+      !err.message.includes("secret-value-must-not-leak"),
+  );
+});
 it("hides secret prompt echoes, allows ordinary prompts, and refuses noninteractive input", async () => {
   const descriptor = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
   const write = vi

@@ -7,9 +7,11 @@
 #
 # Or pass LITSCOUT_D1_ID=<database-uuid> directly. If LITSCOUT_STATE (default:
 # ~/.config/litscout/state.json) exists, missing LITSCOUT_D1_ID / LITSCOUT_KV_ID
-# values are read from it. When both CLOUDFLARE_API_TOKEN and
-# CLOUDFLARE_ACCOUNT_ID are set, data.sql uses the Cloudflare D1 /export API;
-# otherwise it paginates plain tables through `cf d1 query`.
+# values are read from it ONLY when neither a different LITSCOUT_D1 name nor a
+# different LITSCOUT_D1_ID was explicitly specified. When both
+# CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID are set, data.sql uses the
+# Cloudflare D1 /export API; otherwise it paginates plain tables through
+# `cf d1 query`.
 #
 # DIR is created mode 700 and gets schema.json, tables.txt, data.sql, kv.json
 # and counts-remote.json, each mode 600.
@@ -18,26 +20,54 @@ DIR=${1:?usage: export-d1.sh DIR}
 REPO=$(cd "$(dirname "$0")/../../.." && pwd)
 CF=${CF:-$REPO/node_modules/.bin/cf}
 STATE_FILE=${LITSCOUT_STATE:-$HOME/.config/litscout/state.json}
+API_BASE=${CLOUDFLARE_API_BASE:-https://api.cloudflare.com}
 
 if [ -f "$STATE_FILE" ]; then
-  if [ -z "${LITSCOUT_D1_ID:-}" ]; then
-    LITSCOUT_D1_ID=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("databaseId",""))' "$STATE_FILE")
+  STATE_NAME=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("name",""))' "$STATE_FILE")
+  STATE_DB_ID=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("databaseId",""))' "$STATE_FILE")
+  STATE_KV_ID=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("namespaceId",""))' "$STATE_FILE")
+  STATE_DB_NAME=${STATE_NAME:+${STATE_NAME}-db}
+  STATE_MATCHES=1
+  if [ -n "${LITSCOUT_D1:-}" ] && [ "$LITSCOUT_D1" != "$STATE_DB_NAME" ]; then
+    STATE_MATCHES=0
   fi
-  if [ -z "${LITSCOUT_KV_ID:-}" ]; then
-    LITSCOUT_KV_ID=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("namespaceId",""))' "$STATE_FILE")
+  if [ -n "${LITSCOUT_D1_ID:-}" ] && [ -n "$STATE_DB_ID" ] && [ "$LITSCOUT_D1_ID" != "$STATE_DB_ID" ]; then
+    STATE_MATCHES=0
+  fi
+  if [ "$STATE_MATCHES" -eq 1 ]; then
+    if [ -z "${LITSCOUT_D1_ID:-}" ] && [ -n "$STATE_DB_ID" ]; then
+      LITSCOUT_D1_ID="$STATE_DB_ID"
+    fi
+    if [ -z "${LITSCOUT_D1:-}" ] && [ -n "$STATE_DB_NAME" ]; then
+      LITSCOUT_D1="$STATE_DB_NAME"
+    fi
+    if [ -z "${LITSCOUT_KV_ID:-}" ] && [ -n "$STATE_KV_ID" ]; then
+      LITSCOUT_KV_ID="$STATE_KV_ID"
+    fi
   fi
 fi
 
 if [ -z "${LITSCOUT_D1_ID:-}" ]; then
   : "${LITSCOUT_D1:?set LITSCOUT_D1_ID (UUID) or LITSCOUT_D1 (database name)}"
-  LITSCOUT_D1_ID=$("$CF" d1 list --name "$LITSCOUT_D1" | python3 -I -c '
-import json, sys
-name = sys.argv[1]
-data = json.load(sys.stdin)
-rows = data["result"] if isinstance(data, dict) and isinstance(data.get("result"), list) else data
-match = next((r["uuid"] for r in rows if r.get("name") == name), "")
-print(match)
-' "$LITSCOUT_D1")
+  LITSCOUT_D1_ID=$(python3 -I - "$CF" "$LITSCOUT_D1" <<'PY'
+import json, subprocess, sys
+cf, name = sys.argv[1:]
+PER_PAGE = 100
+for page in range(1, 51):
+    cmd = [cf, "d1", "list", "--name", name, "--per-page", str(PER_PAGE)]
+    if page > 1:
+        cmd.extend(["--page", str(page)])
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    data = json.loads(proc.stdout)
+    rows = data["result"] if isinstance(data, dict) and isinstance(data.get("result"), list) else data
+    match = next((r["uuid"] for r in rows if r.get("name") == name), "")
+    if match:
+        print(match)
+        break
+    if len(rows) < PER_PAGE:
+        break
+PY
+)
 fi
 : "${LITSCOUT_D1_ID:?could not resolve D1 database UUID; set LITSCOUT_D1_ID}"
 : "${LITSCOUT_KV_ID:?set LITSCOUT_KV_ID to the OAUTH_KV namespace ID}"
@@ -73,13 +103,13 @@ PY
 # when CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID are provided; otherwise
 # paginate each plain table through `cf d1 query` (works with `cf auth login`).
 if [ -n "${CLOUDFLARE_API_TOKEN:-}" ] && [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
-  python3 -I - "$DIR/tables.txt" "$DIR/data.sql" "$LITSCOUT_D1_ID" <<'PY'
+  python3 -I - "$DIR/tables.txt" "$DIR/data.sql" "$LITSCOUT_D1_ID" "$API_BASE" <<'PY'
 import json, os, sys, time, urllib.request
-tables_file, out_file, db_id = sys.argv[1:]
+tables_file, out_file, db_id, api_base = sys.argv[1:]
 tables = [line.strip() for line in open(tables_file) if line.strip()]
 account = os.environ["CLOUDFLARE_ACCOUNT_ID"]
 token = os.environ["CLOUDFLARE_API_TOKEN"]
-url = f"https://api.cloudflare.com/client/v4/accounts/{account}/d1/database/{db_id}/export"
+url = f"{api_base.rstrip('/')}/client/v4/accounts/{account}/d1/database/{db_id}/export"
 headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
 body = {"output_format": "polling", "dump_options": {"no_schema": True, "tables": tables}}
 bookmark = None
@@ -176,15 +206,50 @@ SQL=""
 while read -r table; do SQL+="SELECT '$table' AS t, count(*) AS n FROM \"$table\";"; done < "$DIR/tables.txt"
 d1_query "$SQL" > "$DIR/counts-remote.json"
 
-# KV entries with their expiry and metadata. Values are read as text.
-"$CF" kv keys list --namespace-id "$LITSCOUT_KV_ID" > "$DIR/kv-keys.json"
+# Paginate all KV keys using result_info.cursor (emitted on stderr by cf, or in
+# stdout envelope) before reading each key's value as text.
 python3 -I - "$DIR/kv-keys.json" "$DIR/kv.json" "$CF" "$LITSCOUT_KV_ID" <<'PY'
 import json, subprocess, sys
 keys_file, out_file, cf, ns_id = sys.argv[1:]
-raw = json.load(open(keys_file))
-keys = raw["result"] if isinstance(raw, dict) and isinstance(raw.get("result"), list) else raw
+
+def extract_cursor(stdout_raw, stderr_text):
+    if isinstance(stdout_raw, dict):
+        info = stdout_raw.get("result_info")
+        if isinstance(info, dict) and info.get("cursor"):
+            return str(info["cursor"])
+    for line in stderr_text.splitlines():
+        prefix = "result_info:"
+        if line.startswith(prefix):
+            try:
+                info = json.loads(line[len(prefix):].strip())
+                if isinstance(info, dict) and info.get("cursor"):
+                    return str(info["cursor"])
+            except json.JSONDecodeError:
+                pass
+    return ""
+
+all_keys = []
+seen_cursors = set()
+cursor = ""
+for _ in range(1000):
+    cmd = [cf, "kv", "keys", "list", "--namespace-id", ns_id, "--limit", "1000"]
+    if cursor:
+        cmd.extend(["--cursor", cursor])
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    raw = json.loads(proc.stdout)
+    page_keys = raw["result"] if isinstance(raw, dict) and isinstance(raw.get("result"), list) else raw
+    all_keys.extend(page_keys)
+    next_cursor = extract_cursor(raw, proc.stderr)
+    if not next_cursor or next_cursor in seen_cursors:
+        break
+    seen_cursors.add(next_cursor)
+    cursor = next_cursor
+
+with open(keys_file, "w", encoding="utf-8") as fh:
+    json.dump(all_keys, fh)
+
 entries = []
-for key in keys:
+for key in all_keys:
     value = subprocess.run(
         [cf, "kv", "keys", "get", key["name"], "--namespace-id", ns_id, "--text"],
         capture_output=True, text=True, check=True).stdout
@@ -194,7 +259,8 @@ for key in keys:
     if key.get("metadata") is not None:
         entry["metadata"] = key["metadata"]
     entries.append(entry)
-json.dump(entries, open(out_file, "w"))
+with open(out_file, "w", encoding="utf-8") as fh:
+    json.dump(entries, fh)
 PY
 
 echo "tables=$(wc -l < "$DIR/tables.txt" | tr -d ' ')" \

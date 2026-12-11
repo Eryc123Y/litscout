@@ -1,7 +1,8 @@
 import { mkdtemp, readFile, stat, readdir, rm, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { runCli, type CliDeps } from "../src/commands";
+import { extractDeploymentUrl, runCli, type CliDeps } from "../src/commands";
+import type { RunOptions } from "../src/runtime";
 import { workerConfigPath } from "../src/build-output";
 const dirs: string[] = [];
 afterEach(async () => {
@@ -14,22 +15,24 @@ async function setup() {
   const dir = await mkdtemp(path.resolve(".artifacts/cli-"));
   dirs.push(dir);
   const secrets: unknown[] = [];
-  const run = vi.fn(async (args: readonly string[]): Promise<string> => {
-    const secretIdx = args.indexOf("--secrets-file");
-    if (secretIdx !== -1) {
-      const file = args[secretIdx + 1]!;
-      expect((await stat(file)).mode & 0o777).toBe(0o600);
-      secrets.push(JSON.parse(await readFile(file, "utf8")));
-    }
-    if (args[0] === "workers" && args[1] === "secrets") {
-      const file = args[args.indexOf("--file") + 1]!;
-      expect((await stat(file)).mode & 0o777).toBe(0o600);
-      secrets.push(JSON.parse(await readFile(file, "utf8")));
-    }
-    if (args.includes("create")) return '{"id":"synthetic-namespace"}';
-    if (args[0] === "deploy") return "https://litscout.example";
-    return '{"authenticated":true}';
-  });
+  const run = vi.fn(
+    async (args: readonly string[], _options?: RunOptions): Promise<string> => {
+      const secretIdx = args.indexOf("--secrets-file");
+      if (secretIdx !== -1) {
+        const file = args[secretIdx + 1]!;
+        expect((await stat(file)).mode & 0o777).toBe(0o600);
+        secrets.push(JSON.parse(await readFile(file, "utf8")));
+      }
+      if (args[0] === "workers" && args[1] === "secrets") {
+        const file = args[args.indexOf("--file") + 1]!;
+        expect((await stat(file)).mode & 0o777).toBe(0o600);
+        secrets.push(JSON.parse(await readFile(file, "utf8")));
+      }
+      if (args.includes("create")) return '{"id":"synthetic-namespace"}';
+      if (args[0] === "deploy") return "https://litscout.example";
+      return '{"authenticated":true}';
+    },
+  );
   const output: string[] = [];
   const deps: CliDeps = {
     isTTY: true,
@@ -226,6 +229,31 @@ it("selects the deployment endpoint rather than a documentation URL, and resumes
   expect(secrets[1]).not.toHaveProperty("CONSENT_SECRET");
   await runCli(["keys"], deps);
   expect(secrets).toHaveLength(2);
+});
+it("extracts clack-prefixed and ANSI-styled stderr URLs on first deploy while ignoring documentation links", async () => {
+  const clackStderr = [
+    "🍊☁️  cf · v1.1.0",
+    "│  See https://developers.cloudflare.com/workers/",
+    "│  Deployed litscout triggers",
+    "\u001b[2m│\u001b[22m    \u001b[36mhttps://litscout.example.workers.dev/\u001b[39m",
+  ].join("\n");
+  expect(extractDeploymentUrl(clackStderr)).toBe(
+    "https://litscout.example.workers.dev",
+  );
+  const { deps, run, dir } = await setup();
+  const original = run.getMockImplementation()!;
+  run.mockImplementation(async (args, options) => {
+    const response = await original(args);
+    if (args[0] === "deploy" && args.includes("--secrets-file")) {
+      expect(options).toEqual({ cwd: dir, includeStderr: true });
+      return clackStderr;
+    }
+    return response;
+  });
+  await runCli(["deploy"], deps);
+  expect(
+    JSON.parse(await readFile(path.join(dir, "state.json"), "utf8")).endpoint,
+  ).toBe("https://litscout.example.workers.dev");
 });
 it("creates fresh pairing state when changing the Worker name and preserves the previous profile", async () => {
   const h = await setup();

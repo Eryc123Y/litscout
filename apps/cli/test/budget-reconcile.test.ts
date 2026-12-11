@@ -323,3 +323,25 @@ it("treats a failed analytics response as rolling-only and leaves the ledger unt
   ).toBe(true);
   expect(h.ledger()).toMatchObject({ rows_written: 100, unaccounted: 0 });
 });
+
+it("attributes insights rows by exact database_id without falling back to an unrelated row", async () => {
+  const h = await fixture();
+  const original = h.run.getMockImplementation()!;
+  h.run.mockImplementation(async (args) => {
+    if (args[0] === "d1" && args[1] === "insights") {
+      return JSON.stringify([
+        {
+          database_id: "00000000-0000-4000-8000-000000000099",
+          database_name: "sample-db",
+          rows_read: 999_999,
+          rows_written: 99_999,
+        },
+      ]);
+    }
+    return original(args);
+  });
+  expect(await h.command(["doctor", "--json"])).toBe(0);
+  const data = JSON.parse(h.out()).data;
+  expect(data.usage.rows_written_24h).toBeUndefined();
+  expect(data.warnings).toContain("cf did not provide row metrics");
+});

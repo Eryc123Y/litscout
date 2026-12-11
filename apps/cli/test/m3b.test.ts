@@ -352,7 +352,9 @@ it("previews deploy and token creation without generating credentials or writing
     /d1 query test-db:UUID.*INSERT INTO api_tokens/,
   );
   expect(token.data.token).toBeUndefined();
-  expect(deps.run.mock.calls).toEqual([[["d1", "list"]]]);
+  expect(deps.run.mock.calls).toEqual([
+    [["d1", "list", "--name", "test-db", "--per-page", "100"]],
+  ]);
   expect(deps.fetch).not.toHaveBeenCalled();
   expect(deps.prompt).not.toHaveBeenCalled();
   expect(await readdir(deps.cwd)).toEqual([]);
