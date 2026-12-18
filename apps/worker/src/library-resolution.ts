@@ -27,7 +27,7 @@ import { citations, resolutionHttp } from "./resolution-http";
 import { resolutionSources, type Resolved } from "./resolution-sources";
 import type { AppEnv } from "./env";
 import { userDay } from "./instance-day";
-import { logToolWarning, paperRef } from "./diagnostics";
+import { logToolWarning, metadataWarning, paperRef } from "./diagnostics";
 
 type Input = ReturnType<typeof lookupInput>;
 type Sources = ReturnType<typeof resolutionSources>;
@@ -399,13 +399,14 @@ export async function savePaper(
       // A paper already in the database can still be kept; only its metadata
       // update failed. A new paper has nothing to save, so the error stands.
       if (!paperId) throw error;
-      logToolWarning(
-        "save_paper",
-        "upsertResolvedPaper",
-        error,
-        paperRef(query),
+      warning = metadataWarning(
+        logToolWarning(
+          "save_paper",
+          "upsert_resolved_paper",
+          error,
+          paperRef(query),
+        ),
       );
-      warning = "The paper was saved, but its metadata could not be updated.";
     }
   }
   if (!paperId) return null;

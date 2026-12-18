@@ -110,7 +110,7 @@ export function registerLibraryTools(
       return result == null ? reply(null, missing) : reply(result);
     } catch (error) {
       if (!(error instanceof StaleRevision))
-        logToolError(log?.tool ?? "library", error, log?.ref);
+        logToolError(log?.tool ?? "library", "tool_call", error, log?.ref);
       return reply(
         null,
         error instanceof StaleRevision

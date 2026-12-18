@@ -23,35 +23,64 @@ export function logRequestError(error: Error, path: string): void {
   });
 }
 
-/** A bare paper identifier is safe to log; URLs, titles and free text are not. */
-export function paperRef(query: string | undefined): string | undefined {
-  return query &&
-    /^(pap_[0-9A-Za-z]{1,40}|\d{4}\.\d{4,5}(v\d+)?|10\.\d{4,9}\/[^\s?#]{1,120})$/i.test(
-      query,
-    )
-    ? query
-    : undefined;
-}
+/** The only error causes that reach logs or clients; raw text never does. */
+export type ErrorClass =
+  | "IDENTITY_CONFLICT"
+  | "VALIDATION_ERROR"
+  | "SQLITE_ERROR"
+  | "NETWORK_ERROR"
+  | "UNKNOWN_ERROR";
 
-function errorFields(error: unknown) {
+/**
+ * Sort an error into a fixed class. Names and messages are only matched, never
+ * copied: a message can carry queries, titles, tokens or connection strings.
+ */
+export function classifyError(error: unknown): ErrorClass {
   const e = error instanceof Error ? error : undefined;
-  return {
-    name: e?.name ?? typeof error,
-    message: (e?.message ?? "").slice(0, 500),
-  };
+  if (e?.message === "IDENTITY_CONFLICT") return "IDENTITY_CONFLICT";
+  if (e?.name === "ZodError") return "VALIDATION_ERROR";
+  const text = `${e?.name ?? ""} ${e?.message ?? ""}`;
+  if (/SQLITE|D1_ERROR|Failed query|no such (column|table)/i.test(text))
+    return "SQLITE_ERROR";
+  if (/fetch failed|network|timed? ?out|ECONN|ENOTFOUND/i.test(text))
+    return "NETWORK_ERROR";
+  return "UNKNOWN_ERROR";
 }
 
-/** MCP tool failures reach the agent as one generic string; keep the cause here. */
-export function logToolError(tool: string, error: unknown, ref?: string): void {
-  logger.error("Tool failed", { tool, ...errorFields(error), ref });
+/** Fixed client text for a metadata update that failed after the paper was kept. */
+export function metadataWarning(cause: ErrorClass): string {
+  return `The paper was saved, but its metadata could not be updated (step upsert_resolved_paper, ${cause}).`;
 }
 
-/** A write that failed but did not stop the request. */
-export function logToolWarning(
+/**
+ * Only an internal paper ID or a plain numeric arXiv ID may be logged. A DOI
+ * suffix is free text, so it becomes a fixed marker; anything else is dropped.
+ */
+export function paperRef(query: string | undefined): string | undefined {
+  if (!query) return undefined;
+  if (/^pap_[0-9A-Za-z]+$/.test(query)) return query;
+  if (/^(?:arXiv:)?\d{4}\.\d{4,5}(?:v\d+)?$/.test(query)) return query;
+  return /^10\.\d{4,9}\//.test(query) ? "doi:redacted" : undefined;
+}
+
+/** MCP tool failures reach the agent as one generic string; keep the class here. */
+export function logToolError(
   tool: string,
   step: string,
   error: unknown,
   ref?: string,
 ): void {
-  logger.warn("Tool step failed", { tool, step, ...errorFields(error), ref });
+  logger.error("Tool failed", { tool, step, class: classifyError(error), ref });
+}
+
+/** A write that failed but did not stop the request. Returns the class. */
+export function logToolWarning(
+  tool: string,
+  step: string,
+  error: unknown,
+  ref?: string,
+): ErrorClass {
+  const cause = classifyError(error);
+  logger.warn("Tool step failed", { tool, step, class: cause, ref });
+  return cause;
 }

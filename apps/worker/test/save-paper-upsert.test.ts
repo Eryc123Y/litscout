@@ -162,7 +162,8 @@ it("still saves an existing paper when its metadata update fails, and logs why",
     result: {
       status: "saved",
       paperId: "pap_feedpaper",
-      warning: "The paper was saved, but its metadata could not be updated.",
+      warning:
+        "The paper was saved, but its metadata could not be updated (step upsert_resolved_paper, SQLITE_ERROR).",
     },
   });
   expect(
@@ -178,9 +179,8 @@ it("still saves an existing paper when its metadata update fails, and logs why",
       message: "Tool step failed",
       context: {
         tool: "save_paper",
-        step: "upsertResolvedPaper",
-        name: "Error",
-        message: expect.stringContaining("synthetic metadata failure"),
+        step: "upsert_resolved_paper",
+        class: "SQLITE_ERROR",
         ref: "2612.21621",
       },
     },
@@ -202,13 +202,86 @@ it("logs a sanitized cause when a new paper cannot be written", async () => {
     isError: true,
     data: { error: "The library operation could not be completed" },
   });
-  const [entry] = logs() as { context: Record<string, unknown> }[];
-  expect(logs()).toHaveLength(1);
-  expect(entry).toMatchObject({
-    level: "error",
-    message: "Tool failed",
-    context: { tool: "save_paper", ref: "2612.21621" },
-  });
-  expect(String(entry!.context.message)).toContain("synthetic insert failure");
+  expect(logs()).toEqual([
+    {
+      level: "error",
+      message: "Tool failed",
+      context: {
+        tool: "save_paper",
+        step: "tool_call",
+        class: "SQLITE_ERROR",
+        ref: "2612.21621",
+      },
+    },
+  ]);
   expect(JSON.stringify(logs())).not.toContain(token);
+  expect(JSON.stringify(logs())).not.toContain("synthetic insert failure");
+});
+
+// Markers an attacker or a database could put into an error. None may leave the server.
+const markers = [
+  "Bearer " + "lsk_" + "Z".repeat(52),
+  "Cookie: sid=SYNTHETICCOOKIE",
+  ["postgres", "://admin:hunter2", "@", "db.internal/litscout"].join(""),
+  "Confidential Synthetic Paper Title",
+];
+const doiSecret = "doi-suffix-" + "SYNTHETICDOISECRET";
+const hostile = markers.join(" ").replaceAll("'", "");
+
+it("keeps hostile trigger errors out of the client warning and the warn log", async () => {
+  await db
+    .prepare(
+      `CREATE TRIGGER hostile_update BEFORE UPDATE ON papers BEGIN SELECT RAISE(ABORT,'${hostile}'); END`,
+    )
+    .run();
+  const saved = await savePaper({ query: "2612.21621", dry_run: false });
+  const warning = (saved.data.result as { warning: string }).warning;
+  expect(warning).toBe(
+    "The paper was saved, but its metadata could not be updated (step upsert_resolved_paper, SQLITE_ERROR).",
+  );
+  const [entry] = logs();
+  expect(entry).toEqual({
+    level: "warn",
+    message: "Tool step failed",
+    context: {
+      tool: "save_paper",
+      step: "upsert_resolved_paper",
+      class: "SQLITE_ERROR",
+      ref: "2612.21621",
+    },
+  });
+  for (const output of [JSON.stringify(saved), JSON.stringify(logs())])
+    for (const marker of markers) expect(output).not.toContain(marker);
+});
+
+it("keeps hostile trigger errors and DOI suffixes out of the error log and the client reply", async () => {
+  await db
+    .prepare(
+      `CREATE TRIGGER hostile_insert BEFORE INSERT ON papers BEGIN SELECT RAISE(ABORT,'${hostile}'); END`,
+    )
+    .run();
+  await db.prepare("DELETE FROM paper_ids").run();
+  const saved = await savePaper({
+    query: "10.5555/" + doiSecret,
+    dry_run: false,
+  });
+  expect(saved).toEqual({
+    isError: true,
+    data: { error: "The library operation could not be completed" },
+  });
+  expect(logs()).toEqual([
+    {
+      level: "error",
+      message: "Tool failed",
+      context: {
+        tool: "save_paper",
+        step: "tool_call",
+        class: "SQLITE_ERROR",
+        ref: "doi:redacted",
+      },
+    },
+  ]);
+  for (const output of [JSON.stringify(saved), JSON.stringify(logs())])
+    for (const secret of [...markers, doiSecret])
+      expect(output).not.toContain(secret);
 });
