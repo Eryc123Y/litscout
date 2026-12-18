@@ -27,6 +27,7 @@ import { citations, resolutionHttp } from "./resolution-http";
 import { resolutionSources, type Resolved } from "./resolution-sources";
 import type { AppEnv } from "./env";
 import { userDay } from "./instance-day";
+import { logToolWarning, paperRef } from "./diagnostics";
 
 type Input = ReturnType<typeof lookupInput>;
 type Sources = ReturnType<typeof resolutionSources>;
@@ -360,6 +361,7 @@ export async function savePaper(
   if (titleSearch)
     return { status: "confirm", candidates: entries.map((e) => e.candidate) };
   const entry = entries[0];
+  let warning: string | undefined;
   if (dryRun) {
     const paperwork = !entry && paperId ? await getPaper(db, paperId) : null;
     const candidate =
@@ -389,9 +391,22 @@ export async function savePaper(
     return { status: "confirm", candidates: candidate ? [candidate] : [] };
   }
   if (entry) {
-    const result = await upsertResolvedPaper(db, entry.record);
-    if (!result.ok) throw new Error("IDENTITY_CONFLICT");
-    paperId = result.value.id;
+    try {
+      const result = await upsertResolvedPaper(db, entry.record);
+      if (!result.ok) throw new Error("IDENTITY_CONFLICT");
+      paperId = result.value.id;
+    } catch (error) {
+      // A paper already in the database can still be kept; only its metadata
+      // update failed. A new paper has nothing to save, so the error stands.
+      if (!paperId) throw error;
+      logToolWarning(
+        "save_paper",
+        "upsertResolvedPaper",
+        error,
+        paperRef(query),
+      );
+      warning = "The paper was saved, but its metadata could not be updated.";
+    }
   }
   if (!paperId) return null;
   const now = new Date();
@@ -403,7 +418,9 @@ export async function savePaper(
     now.toISOString(),
     status,
   );
-  return item ? { status: "saved", item, paperId } : null;
+  return item
+    ? { status: "saved", item, paperId, ...(warning ? { warning } : {}) }
+    : null;
 }
 
 export async function paperDetails(env: AppEnv, query: string, full: boolean) {

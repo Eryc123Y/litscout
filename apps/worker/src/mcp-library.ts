@@ -21,6 +21,7 @@ import { instanceTrends } from "./trends-api";
 import { userDay } from "./instance-day";
 import { allowLibraryWrite } from "./library-write-limit";
 import { instanceInfo } from "./public-feed";
+import { logToolError, paperRef } from "./diagnostics";
 
 const kindFor = {
   read: "open",
@@ -93,6 +94,7 @@ export function registerLibraryTools(
     body: (db: Database) => Promise<unknown>,
     writeKind?: "save" | "activity",
     missing = "Paper not found",
+    log?: { tool: string; ref?: string },
   ) => {
     if (!env.DB) return reply(null, "Library unavailable");
     try {
@@ -107,6 +109,8 @@ export function registerLibraryTools(
       const result = await body(drizzle(env.DB));
       return result == null ? reply(null, missing) : reply(result);
     } catch (error) {
+      if (!(error instanceof StaleRevision))
+        logToolError(log?.tool ?? "library", error, log?.ref);
       return reply(
         null,
         error instanceof StaleRevision
@@ -189,7 +193,12 @@ export function registerLibraryTools(
       },
     },
     async ({ query, dry_run, status }) =>
-      run(() => savePaper(env, query, dry_run, source, status), "save"),
+      run(
+        () => savePaper(env, query, dry_run, source, status),
+        "save",
+        undefined,
+        { tool: "save_paper", ref: paperRef(query) },
+      ),
   );
   server.registerTool(
     "add_note",

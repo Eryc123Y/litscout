@@ -393,7 +393,7 @@ async function writePaper(
       incomingPreprint && found.length
         ? await first<{ id: string }>(
             db,
-            sql`SELECT p.id FROM paper_ids p
+            sql`SELECT p.paper_id AS id FROM paper_ids p
           WHERE p.scheme='doi' AND p.paper_id IN (${sql.join(
             found.map((p) => sql`${p.id}`),
             sql`, `,

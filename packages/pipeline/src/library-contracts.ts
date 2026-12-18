@@ -203,6 +203,8 @@ export const saveResultSchema = z.discriminatedUnion("status", [
     status: z.literal("saved"),
     paperId: paperIdSchema,
     item: libraryItemSchema,
+    /** Set when the paper was kept but its metadata could not be updated. */
+    warning: z.string().optional(),
   }),
 ]);
 export type LibraryItem = z.output<typeof libraryItemSchema>;
