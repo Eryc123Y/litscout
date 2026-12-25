@@ -234,15 +234,16 @@ export async function probeAccessOnboarding(
   config: LitScoutConfig,
 ): Promise<AccessLiveCheck | null> {
   const { teamDomain, aud } = config.access;
-  const webOrigin = httpsBrowserOrigin(config.instance.webUrl);
+  const validWebUrl = httpsBrowserOrigin(config.instance.webUrl);
   if (
     !teamDomain ||
     !/\.cloudflareaccess\.com$/i.test(teamDomain) ||
     !aud ||
-    !webOrigin
+    !validWebUrl
   ) {
     return null;
   }
+  const webOrigin = new URL(validWebUrl).origin;
 
   const certsUrl = new URL(`https://${teamDomain}/cdn-cgi/access/certs`);
   const instanceUrl = new URL("/api/v1/instance", webOrigin);

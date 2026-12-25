@@ -291,6 +291,9 @@ describe("doctor --live onboarding diagnostics (R5)", () => {
             { status: 401 },
           ),
       }),
+      {
+        instance: { publicUrl: PUBLIC_URL, webUrl: `${WEB_URL}/` },
+      },
     );
     expect(worker401App.failed).toBe(true);
     expect(worker401App.data.checks.accessLive).toMatchObject({
@@ -298,6 +301,7 @@ describe("doctor --live onboarding diagnostics (R5)", () => {
       appProtected: false,
       hint: expect.stringMatching(/reached the Worker directly \(HTTP 401\)/i),
     });
+    expect(worker401App.data.checks.accessLive?.hint).not.toContain("//app/");
 
     const worker401Api = await runDoctor(
       healthyOnboardingFetch({

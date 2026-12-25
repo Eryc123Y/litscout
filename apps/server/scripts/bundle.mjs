@@ -17,6 +17,7 @@ import {
 import { builtinModules } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import ts from "typescript";
 
 /** Runtime packages imported by `apps/cli/dist/index.js` on a self-hosted server. */
 export const CLI_PACKAGES = [
@@ -47,190 +48,6 @@ function packageRoot(specifier) {
   return specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
 }
 
-const NON_IMPORT_CLAUSE_KEYWORDS = new Set([
-  "const",
-  "let",
-  "var",
-  "function",
-  "class",
-  "async",
-  "default",
-  "new",
-  "return",
-  "if",
-  "for",
-  "while",
-]);
-
-const REGEX_PRECEDING_KEYWORDS = new Set([
-  "return",
-  "throw",
-  "case",
-  "in",
-  "of",
-  "typeof",
-  "void",
-  "delete",
-  "yield",
-  "await",
-  "else",
-  "do",
-]);
-
-function isIdentStart(code) {
-  return (
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122) ||
-    code === 95 ||
-    code === 36
-  );
-}
-
-function isIdentPart(code) {
-  return isIdentStart(code) || (code >= 48 && code <= 57);
-}
-
-function skipStringLiteral(source, start, quote) {
-  let i = start + 1;
-  let value = "";
-  while (i < source.length) {
-    const ch = source[i];
-    if (ch === "\\") {
-      if (i + 1 < source.length) value += source[i + 1];
-      i += 2;
-      continue;
-    }
-    if (ch === quote) return { end: i + 1, value };
-    value += ch;
-    i++;
-  }
-  return { end: source.length, value };
-}
-
-function skipRegexLiteral(source, start) {
-  let i = start + 1;
-  let inClass = false;
-  while (i < source.length) {
-    const ch = source[i];
-    if (ch === "\\") {
-      i += 2;
-      continue;
-    }
-    if (ch === "[") inClass = true;
-    else if (ch === "]") inClass = false;
-    else if (ch === "/" && !inClass) {
-      i++;
-      while (i < source.length && /[a-z]/i.test(source[i])) i++;
-      return i;
-    } else if (ch === "\n" || ch === "\r") {
-      return start + 1;
-    }
-    i++;
-  }
-  return source.length;
-}
-
-function canPrecedeRegex(prev) {
-  if (!prev) return true;
-  if (prev.kind === "ident") return REGEX_PRECEDING_KEYWORDS.has(prev.value);
-  if (prev.kind !== "punct") return false;
-  return prev.value !== ")" && prev.value !== "]";
-}
-
-/**
- * Tokenise JS/ESM source while skipping comments, regex literals, and plain
- * template literal text (descending only into `${...}` expressions).
- */
-function tokenizeJs(source) {
-  const tokens = [];
-  const templateBraceDepths = [];
-  let braceDepth = 0;
-  let i = 0;
-
-  const scanTemplateChunk = (start) => {
-    let j = start;
-    while (j < source.length) {
-      const ch = source[j];
-      if (ch === "\\") {
-        j += 2;
-        continue;
-      }
-      if (ch === "`") return j + 1;
-      if (ch === "$" && source[j + 1] === "{") {
-        templateBraceDepths.push(braceDepth);
-        braceDepth++;
-        tokens.push({ kind: "punct", value: "{" });
-        return j + 2;
-      }
-      j++;
-    }
-    return source.length;
-  };
-
-  while (i < source.length) {
-    const ch = source[i];
-    if (ch <= " ") {
-      i++;
-      continue;
-    }
-    if (ch === "/" && source[i + 1] === "/") {
-      const nl = source.indexOf("\n", i + 2);
-      i = nl === -1 ? source.length : nl + 1;
-      continue;
-    }
-    if (ch === "/" && source[i + 1] === "*") {
-      const end = source.indexOf("*/", i + 2);
-      i = end === -1 ? source.length : end + 2;
-      continue;
-    }
-    if (ch === "/" && canPrecedeRegex(tokens[tokens.length - 1])) {
-      i = skipRegexLiteral(source, i);
-      tokens.push({ kind: "regex", value: "" });
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      const lit = skipStringLiteral(source, i, ch);
-      tokens.push({ kind: "string", value: lit.value });
-      i = lit.end;
-      continue;
-    }
-    if (ch === "`") {
-      tokens.push({ kind: "template", value: "" });
-      i = scanTemplateChunk(i + 1);
-      continue;
-    }
-    if (ch === "{") {
-      braceDepth++;
-      tokens.push({ kind: "punct", value: "{" });
-      i++;
-      continue;
-    }
-    if (ch === "}") {
-      braceDepth = Math.max(0, braceDepth - 1);
-      tokens.push({ kind: "punct", value: "}" });
-      i++;
-      if (
-        templateBraceDepths.length > 0 &&
-        templateBraceDepths[templateBraceDepths.length - 1] === braceDepth
-      ) {
-        templateBraceDepths.pop();
-        i = scanTemplateChunk(i);
-      }
-      continue;
-    }
-    if (isIdentStart(source.charCodeAt(i))) {
-      let j = i + 1;
-      while (j < source.length && isIdentPart(source.charCodeAt(j))) j++;
-      tokens.push({ kind: "ident", value: source.slice(i, j) });
-      i = j;
-      continue;
-    }
-    tokens.push({ kind: "punct", value: ch });
-    i++;
-  }
-  return tokens;
-}
-
 function recordExternalSpecifier(packages, spec) {
   if (
     !spec ||
@@ -248,96 +65,44 @@ function recordExternalSpecifier(packages, spec) {
 }
 
 /**
- * Extract external npm package names imported or required by a built ESM bundle.
- * Handles multiline `esbuild` ESM import/export clauses and ignores comments,
- * regex literals, string literals, and plain template literal text.
+ * Extract external npm package names imported or required by a built JS/ESM
+ * bundle using TypeScript's JS AST parser (matching `tools/audit.mjs`).
+ *
+ * Handles multiline `esbuild` ESM import/export clauses, dynamic `import()`
+ * (including import attributes), and bare `require()`/`__require()` calls while
+ * remaining immune to comments, regex/division ambiguity, strings, and templates.
  */
-export function extractExternalPackages(source) {
-  const tokens = tokenizeJs(source);
+export function extractExternalPackages(source, fileName = "bundle.mjs") {
   const packages = new Set();
-
-  for (let i = 0; i < tokens.length; i++) {
-    const tok = tokens[i];
-    const prev = tokens[i - 1];
-    if (tok.kind !== "ident") continue;
-    if (prev && prev.kind === "punct" && prev.value === ".") continue;
-
-    if (tok.value === "require" || tok.value === "__require") {
+  const ast = ts.createSourceFile(
+    fileName,
+    source,
+    ts.ScriptTarget.Latest,
+    false,
+    ts.ScriptKind.JS,
+  );
+  const visit = (node) => {
+    if (
+      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+      node.moduleSpecifier &&
+      ts.isStringLiteralLike(node.moduleSpecifier)
+    ) {
+      recordExternalSpecifier(packages, node.moduleSpecifier.text);
+    } else if (ts.isCallExpression(node) && node.arguments.length >= 1) {
+      const firstArg = node.arguments[0];
       if (
-        tokens[i + 1]?.kind === "punct" &&
-        tokens[i + 1]?.value === "(" &&
-        tokens[i + 2]?.kind === "string" &&
-        tokens[i + 3]?.kind === "punct" &&
-        tokens[i + 3]?.value === ")"
+        ts.isStringLiteralLike(firstArg) &&
+        (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+          (ts.isIdentifier(node.expression) &&
+            (node.expression.text === "require" ||
+              node.expression.text === "__require")))
       ) {
-        recordExternalSpecifier(packages, tokens[i + 2].value);
-        i += 3;
-      }
-      continue;
-    }
-
-    if (tok.value === "import" || tok.value === "export") {
-      const next = tokens[i + 1];
-      if (!next) continue;
-      if (tok.value === "import" && next.kind === "string") {
-        recordExternalSpecifier(packages, next.value);
-        i++;
-        continue;
-      }
-      if (
-        tok.value === "import" &&
-        next.kind === "punct" &&
-        next.value === "(" &&
-        tokens[i + 2]?.kind === "string" &&
-        tokens[i + 3]?.kind === "punct" &&
-        tokens[i + 3]?.value === ")"
-      ) {
-        recordExternalSpecifier(packages, tokens[i + 2].value);
-        i += 3;
-        continue;
-      }
-
-      // Scan single-line or multiline ESM `import ... from "pkg"` / `export ... from "pkg"`.
-      let j = i + 1;
-      let braceLevel = 0;
-      while (j < tokens.length) {
-        const cur = tokens[j];
-        if (
-          braceLevel === 0 &&
-          cur.kind === "ident" &&
-          cur.value === "from" &&
-          tokens[j + 1]?.kind === "string"
-        ) {
-          recordExternalSpecifier(packages, tokens[j + 1].value);
-          i = j + 1;
-          break;
-        }
-        if (cur.kind === "punct" && cur.value === "{") {
-          braceLevel++;
-          j++;
-          continue;
-        }
-        if (cur.kind === "punct" && cur.value === "}") {
-          if (braceLevel === 0) break;
-          braceLevel--;
-          j++;
-          continue;
-        }
-        if (cur.kind === "punct" && (cur.value === "," || cur.value === "*")) {
-          j++;
-          continue;
-        }
-        if (cur.kind === "ident") {
-          if (braceLevel === 0 && NON_IMPORT_CLAUSE_KEYWORDS.has(cur.value))
-            break;
-          j++;
-          continue;
-        }
-        // Any other token (`=`, `(`, `;`, string, etc.) ends an import/export clause.
-        break;
+        recordExternalSpecifier(packages, firstArg.text);
       }
     }
-  }
+    ts.forEachChild(node, visit);
+  };
+  visit(ast);
   return [...packages].sort();
 }
 
@@ -355,7 +120,10 @@ export function auditBundleDependencies(distDir, dependencyNames) {
         `Missing built entry ${full}. Run pnpm build before bundling.`,
       );
     }
-    for (const pkg of extractExternalPackages(readFileSync(full, "utf8"))) {
+    for (const pkg of extractExternalPackages(
+      readFileSync(full, "utf8"),
+      file,
+    )) {
       if (!CLOUDFLARE_ONLY_PACKAGES.has(pkg)) runtimeImports.add(pkg);
     }
   }
