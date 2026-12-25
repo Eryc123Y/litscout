@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { z } from "zod";
-import { apiGet } from "./api";
+import { apiGet, useSimilarPapers } from "./api";
 import {
   useEffect,
   useId,
@@ -42,6 +42,7 @@ type Props = {
   fullHref?: string;
   privateActions?: boolean;
   keywordOnly?: boolean;
+  semanticSearch?: boolean;
   close?: () => void;
   /** The close button's words: "Back to brief" beside the list, else "Back to the list". */
   closeLabel?: string;
@@ -194,6 +195,7 @@ export function Paper({
   fullHref,
   privateActions = false,
   keywordOnly = false,
+  semanticSearch = false,
   close,
   closeLabel = "Back to the list",
   onMove,
@@ -354,6 +356,9 @@ export function Paper({
               title={paper.title}
             />
           )}
+          {privateActions && semanticSearch && !paper.compact && (
+            <SimilarPapersSection paperId={paper.paperId} compact />
+          )}
           <Separator />
           <Button asChild variant="link" className="self-start px-0">
             <Link
@@ -408,6 +413,9 @@ export function Paper({
                 paperId={paper.paperId}
                 title={paper.title}
               />
+            )}
+            {privateActions && semanticSearch && !paper.compact && (
+              <SimilarPapersSection paperId={paper.paperId} />
             )}
           </div>
           <aside className="flex min-w-0 flex-col gap-4">
@@ -493,5 +501,62 @@ function LoadDetails({ id }: { id: string }) {
         </div>
       )}
     </>
+  );
+}
+
+/** Opt-in nearest-neighbor list rendered only when embeddings are enabled and hits exist. */
+function SimilarPapersSection({
+  paperId,
+  compact = false,
+}: {
+  paperId: string;
+  compact?: boolean;
+}) {
+  const similar = useSimilarPapers(paperId, true, compact ? 5 : 8);
+  const items = similar.data?.items ?? [];
+  if (!similar.data?.hasEmbedding || items.length === 0) return null;
+  const list = (
+    <ul className="space-y-2 text-sm">
+      {items.map((item) => (
+        <li key={item.paperId} className="flex items-baseline gap-2">
+          <Link
+            to={
+              item.day
+                ? `/app/days/${item.day}?${new URLSearchParams({
+                    paper: item.paperId,
+                    ...(item.source ? { paperSource: item.source } : {}),
+                  })}`
+                : `/app/papers/${encodeURIComponent(item.paperId)}`
+            }
+            className="min-w-0 flex-1 text-primary hover:underline"
+          >
+            <MathText text={item.title} />
+          </Link>
+          <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+            {Math.round(item.score * 100)}%
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+  if (compact) {
+    return (
+      <details className="rounded-xl border border-border bg-card p-3">
+        <summary className="cursor-pointer text-sm font-medium">
+          Similar papers ({items.length})
+        </summary>
+        <div className="mt-2.5">{list}</div>
+      </details>
+    );
+  }
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>
+          <h2>Similar papers</h2>
+        </CardTitle>
+      </CardHeader>
+      <CardContent>{list}</CardContent>
+    </Card>
   );
 }

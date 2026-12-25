@@ -24,6 +24,7 @@ import {
   remoteDigestResearch,
 } from "./digest-research";
 import { apiHost } from "./agent-api";
+import { computeSemanticTasteSignals } from "./embeddings-command";
 const anchorExampleSchema = z.object({
   paperId: z.string(),
   title: z.string(),
@@ -79,19 +80,28 @@ async function context(
       ? await remoteDigestResearch((path) => api.get(path))
       : undefined);
   const anchorExamples = ops.anchors.slice(0, anchorsLimit);
+  const baseContext = digestContext(
+    day,
+    loaded.items,
+    inputs,
+    ops.ratings,
+    config.instance.language,
+    known,
+    config.topics,
+  );
+  const semanticTasteScores = await computeSemanticTasteSignals(
+    day,
+    baseContext.candidates,
+    api,
+    deps,
+    config,
+  );
   const input = schemas.context.parse({
-    ...digestContext(
-      day,
-      loaded.items,
-      inputs,
-      ops.ratings,
-      config.instance.language,
-      known,
-      config.topics,
-    ),
+    ...baseContext,
     ...research?.fields,
     ...(preferenceProfile ? { preferenceProfile } : {}),
     ...(anchorExamples.length ? { anchorExamples } : {}),
+    ...(semanticTasteScores?.length ? { semanticTasteScores } : {}),
   });
   return { input, research };
 }

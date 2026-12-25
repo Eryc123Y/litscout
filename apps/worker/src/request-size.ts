@@ -8,6 +8,7 @@ import {
   trendsUploadPath,
 } from "@litscout/pipeline/trends-contracts";
 import { zoteroImportPath } from "@litscout/pipeline/zotero-contracts";
+import { embeddingsBatchMax } from "@litscout/pipeline/embedding-contracts";
 import { INGEST_CAPS } from "@litscout/core/ingest-limits";
 /** Bound discarded bytes; no decoding, concatenation or JSON work after the cap. */
 export const DRAIN_CEILING = 2 * 1024 * 1024;
@@ -96,7 +97,9 @@ export const requestSize: MiddlewareHandler<WorkerBindings> = async (
       const cap =
         kind === "alphaxiv"
           ? INGEST_CAPS.papers
-          : INGEST_CAPS[kind as keyof typeof INGEST_CAPS];
+          : kind === "embeddings"
+            ? embeddingsBatchMax
+            : INGEST_CAPS[kind as keyof typeof INGEST_CAPS];
       if (
         cap &&
         keys.reduce(

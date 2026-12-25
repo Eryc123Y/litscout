@@ -38,6 +38,7 @@ for (const backend of ["sqlite", "d1"] as const) {
           "trend_snapshots",
           "daily_runs",
           "alphaxiv_folder_counts",
+          "paper_embeddings",
         ]),
       );
       expect(
@@ -48,7 +49,7 @@ for (const backend of ["sqlite", "d1"] as const) {
             !t.name.startsWith("_cf") &&
             t.name !== "litscout_schema",
         ).length,
-      ).toBe(41);
+      ).toBe(42);
       await db.run(
         sql`INSERT INTO ideas(id,title,body_md,origin) VALUES ('idea_test','Stereo','Geometry','cli')`,
       );
@@ -741,7 +742,12 @@ it("upgrades a 0014 staging-shaped database through the latest migration within 
 }, 30_000);
 
 it("applies migration 0028 with schema version 27, triage_plan defaults, and events telemetry index", async () => {
-  const { db, close } = await databaseHarness("d1");
+  const { db, close } = await databaseHarness(
+    "d1",
+    migrationFiles.filter(
+      (file) => file <= "0028_triage_tiers_and_feedback.sql",
+    ),
+  );
   try {
     const version = await db.get<{ version: number }>(
       sql`SELECT version FROM litscout_schema`,
@@ -767,3 +773,59 @@ it("applies migration 0028 with schema version 27, triage_plan defaults, and eve
     await close();
   }
 });
+
+for (const backend of ["sqlite", "d1"] as const) {
+  it(`applies migration 0029 with schema version 28, paper_embeddings constraints, and CASCADE delete in ${backend}`, async () => {
+    const { db, close } = await databaseHarness(backend);
+    try {
+      const version = await db.get<{ version: number }>(
+        sql`SELECT version FROM litscout_schema`,
+      );
+      expect(version?.version).toBe(28);
+      const cols = await db.all<{ name: string }>(
+        sql`PRAGMA table_info(paper_embeddings)`,
+      );
+      expect(cols.map((c) => c.name)).toEqual(
+        expect.arrayContaining([
+          "paper_id",
+          "model_id",
+          "dims",
+          "quant_type",
+          "vector",
+          "text_hash",
+          "created_at",
+        ]),
+      );
+      const indexes = await db.all<{ name: string }>(
+        sql`SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='paper_embeddings'`,
+      );
+      expect(indexes.map((i) => i.name)).toContain(
+        "paper_embeddings_model_lookup",
+      );
+
+      await db.run(
+        sql`INSERT INTO papers(id, title, title_norm) VALUES ('pap_emb1', 'Stereo Depth', 'stereo depth')`,
+      );
+      await db.run(
+        sql`INSERT INTO paper_embeddings(paper_id, model_id, dims, quant_type, vector, text_hash)
+            VALUES ('pap_emb1', 'allenai/specter3-small', 16, 'float32', X'0000803f', 'a0b1c2')`,
+      );
+      await expect(async () =>
+        db.run(
+          sql`INSERT INTO paper_embeddings(paper_id, model_id, dims, quant_type, vector, text_hash)
+              VALUES ('pap_emb1', 'allenai/specter3-small', 16, 'invalid_q', X'00', 'a0b1c2')`,
+        ),
+      ).rejects.toThrow();
+
+      // Verify ON DELETE CASCADE removes derived embeddings when paper is pruned.
+      await db.run(sql`PRAGMA foreign_keys = ON`);
+      await db.run(sql`DELETE FROM papers WHERE id='pap_emb1'`);
+      const remaining = await db.all(
+        sql`SELECT paper_id FROM paper_embeddings WHERE paper_id='pap_emb1'`,
+      );
+      expect(remaining).toHaveLength(0);
+    } finally {
+      await close();
+    }
+  });
+}

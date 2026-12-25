@@ -20,6 +20,10 @@ import {
   instanceSchema,
   paperSearchSchema,
 } from "@litscout/pipeline/web-contracts";
+import {
+  semanticSearchResponseSchema,
+  similarPapersResponseSchema,
+} from "@litscout/pipeline/embedding-contracts";
 const envelope = z.object({
   success: z.boolean(),
   data: z.unknown().optional(),
@@ -213,6 +217,49 @@ export function usePaperSearch(
     placeholderData: keepPreviousData,
     queryFn: ({ signal }) =>
       apiGet(`/search?${params}`, paperSearchSchema, signal),
+  });
+}
+
+/** Semantic natural-language search across embedded papers (opt-in). */
+export function useSemanticPaperSearch(
+  term: string,
+  enabled: boolean,
+  filters: { kind?: string; top?: boolean; libraryOnly?: boolean } = {},
+) {
+  const q = term.trim();
+  const params = new URLSearchParams({ q });
+  if (filters.kind) params.set("kind", filters.kind);
+  if (filters.top) params.set("top", "true");
+  if (filters.libraryOnly) params.set("libraryOnly", "true");
+  return useQuery({
+    queryKey: ["semantic-search", params.toString()],
+    enabled: enabled && Array.from(q).length >= 3,
+    placeholderData: keepPreviousData,
+    queryFn: ({ signal }) =>
+      apiGet(
+        `/search/semantic?${params}`,
+        semanticSearchResponseSchema,
+        signal,
+      ),
+  });
+}
+
+/** Nearest-neighbor papers for a seed paper ID using stored document embeddings. */
+export function useSimilarPapers(
+  paperId: string | null | undefined,
+  enabled: boolean,
+  limit = 6,
+) {
+  return useQuery({
+    queryKey: ["similar-papers", paperId, limit],
+    enabled: Boolean(paperId) && enabled,
+    staleTime: 5 * 60_000,
+    queryFn: ({ signal }) =>
+      apiGet(
+        `/papers/${encodeURIComponent(paperId!)}/similar?limit=${limit}`,
+        similarPapersResponseSchema,
+        signal,
+      ),
   });
 }
 /** A summarised paper's record rarely changes while reading, and a

@@ -19,6 +19,7 @@ import { unavailable, logRequestError } from "./diagnostics";
 import { assetResponse } from "./assets";
 import { publicApi, instanceInfo } from "./public-feed";
 import { feedApi } from "./feed-api";
+import { embeddingsApi } from "./embeddings-api";
 import { trendsApi } from "./trends-api";
 import { libraryApi } from "./library-api";
 import { vaultApi } from "./vault-api";
@@ -149,6 +150,7 @@ app.route("/api/v1", vaultApi);
 app.route("/api/v1", trendsApi);
 app.route("/api/v1", retentionApi);
 app.route("/api/v1", serverStatusApi);
+app.route("/api/v1", embeddingsApi);
 app.route("/api/v1", feedApi);
 app.route("/api/v1", healthApi);
 // Before the export routes, whose /backup/:section would match first.

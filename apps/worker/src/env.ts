@@ -54,4 +54,8 @@ export interface AppEnv {
   readonly CORE_API_KEY?: string;
   readonly S2_API_KEY?: string;
   readonly OPENALEX_API_KEY?: string;
+  /** Optional JSON-serialized non-secret embedding runtime config (`WorkerEmbeddingConfig`). */
+  readonly EMBEDDINGS_CONFIG?: string;
+  /** Optional bearer token for the configured `/v1/embeddings` provider. */
+  readonly EMBEDDINGS_API_KEY?: string;
 }

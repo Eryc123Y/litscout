@@ -31,6 +31,7 @@ const relations = [
   "missed",
   "alphaxiv_items",
   "events",
+  "paper_embeddings",
 ] as const;
 const mergeRelationCost = {
   paper_ids: 2,
@@ -43,6 +44,7 @@ const mergeRelationCost = {
   missed: 4,
   alphaxiv_items: 5,
   events: 4,
+  paper_embeddings: 4,
 } satisfies Record<(typeof relations)[number], number>;
 
 export function mergeWriteBound(

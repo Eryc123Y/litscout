@@ -77,6 +77,8 @@ export const instanceSchema = z.object({
   topVenues: z.array(z.string().max(300)).max(500).optional(),
   /** False disables client-side legacy `#day=...` hash redirection. */
   legacyRedirects: z.boolean().optional(),
+  /** True when the optional scientific embedding layer is enabled on this instance. */
+  semanticSearch: z.boolean().optional(),
 });
 /** Why a paper is in the day's triage queue, strongest reason first. */
 export const triageReason = z.enum(["radar", "pick", "code"]);

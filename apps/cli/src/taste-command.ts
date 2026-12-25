@@ -17,13 +17,14 @@ import {
   type EvalDayRecord,
   type EvalLabel,
 } from "@litscout/pipeline/eval/index";
+import { truncateAndNormalize } from "@litscout/pipeline/embeddings/vectors";
 import { UsageError } from "./command-types";
 import type { FlowDeps } from "./flow-runtime";
 import { readPreferenceProfile } from "./digest-research";
 
 export type TasteOptions =
   | { action: "export"; days: number; out: string }
-  | { action: "eval"; dataset: string; out?: string }
+  | { action: "eval"; dataset: string; embeddings?: string; out?: string }
   | {
       action: "reflect";
       days: number;
@@ -53,9 +54,12 @@ export function tasteOptions(args: readonly string[]): TasteOptions {
   if (action === "eval") {
     const dataset = flagValue(rest, "--dataset");
     if (!dataset)
-      throw new UsageError("Use taste eval --dataset <path> [--out <path>]");
+      throw new UsageError(
+        "Use taste eval --dataset <path> [--embeddings <path>] [--out <path>]",
+      );
+    const embeddings = flagValue(rest, "--embeddings");
     const out = flagValue(rest, "--out");
-    return { action: "eval", dataset, out };
+    return { action: "eval", dataset, embeddings, out };
   }
   if (action === "reflect") {
     const daysRaw = flagValue(rest, "--days") ?? "7";
@@ -207,11 +211,16 @@ async function exportDatasetDays(
         ? triageMap.get(item.paperId)?.item.tier
         : undefined;
       const rel = relevanceOf(state);
-      const skipped = Boolean(state?.skippedAt);
+      // Gate 0 label hygiene: separate explicit negatives (skip / thumbs-down)
+      // from unjudged items so unseen papers are never treated as negatives.
+      const skipped = Boolean(state?.skippedAt) || state?.rating === "down";
+      const judged = rel >= 1 || skipped;
       return {
         paperId: item.paperId,
         relevance: rel,
         skipped,
+        judged,
+        labelSource: judged ? "human" : "unknown",
         rescuedFromTier3: tier === "tier3" && rel >= 1,
         skippedFromTier1: tier === "tier1" && skipped,
         reasonTag: reasonTags.get(item.paperId) ?? null,
@@ -231,6 +240,55 @@ export async function readEvalDataset(file: string): Promise<EvalDayRecord[]> {
     .filter(Boolean)
     .map((line) => evalDayRecordSchema.parse(JSON.parse(line)))
     .sort((a, b) => a.day.localeCompare(b.day));
+}
+
+const embeddingLineSchema = z.object({
+  paperId: z.string().min(1),
+  vector: z.array(z.number().finite()).min(1),
+});
+
+/** Load paper embeddings from either a JSON map (`{ paperId: number[] }`) or JSONL file. */
+export async function readEvalEmbeddings(
+  file: string,
+): Promise<Map<string, Float32Array>> {
+  const raw = (await readFile(file, "utf8")).trim();
+  const map = new Map<string, Float32Array>();
+  if (!raw) return map;
+  if (raw.startsWith("{") && !raw.includes("\n")) {
+    const parsed = JSON.parse(raw) as unknown;
+    const single = embeddingLineSchema.safeParse(parsed);
+    if (single.success) {
+      map.set(single.data.paperId, truncateAndNormalize(single.data.vector));
+      return map;
+    }
+    const record = z
+      .record(z.string(), z.array(z.number().finite()).min(1))
+      .parse(parsed);
+    for (const [paperId, vec] of Object.entries(record)) {
+      map.set(paperId, truncateAndNormalize(vec));
+    }
+    return map;
+  }
+  try {
+    const record = z
+      .record(z.string(), z.array(z.number().finite()).min(1))
+      .safeParse(JSON.parse(raw));
+    if (record.success) {
+      for (const [paperId, vec] of Object.entries(record.data)) {
+        map.set(paperId, truncateAndNormalize(vec));
+      }
+      return map;
+    }
+  } catch {
+    // Fall through to JSONL parsing.
+  }
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const row = embeddingLineSchema.parse(JSON.parse(trimmed));
+    map.set(row.paperId, truncateAndNormalize(row.vector));
+  }
+  return map;
 }
 
 export type ReflectProposal = {
@@ -337,7 +395,21 @@ export async function tasteCommand(
 
   if (options.action === "eval") {
     const days = await readEvalDataset(path.resolve(deps.cwd, options.dataset));
-    const report = runThreeWayBenchmark(days);
+    const embeddings = options.embeddings
+      ? await readEvalEmbeddings(path.resolve(deps.cwd, options.embeddings))
+      : undefined;
+    const report = runThreeWayBenchmark(days, {
+      ...(embeddings
+        ? {
+            embeddings,
+            semanticOptions: {
+              linearMinLabeled: config.embeddings.tasteRanking.linearMinLabeled,
+              halfLifeDays: config.embeddings.tasteRanking.halfLifeDays,
+              l2Lambda: config.embeddings.tasteRanking.l2Lambda,
+            },
+          }
+        : {}),
+    });
     if (options.out) {
       const outPath = path.resolve(deps.cwd, options.out);
       await mkdir(path.dirname(outPath), { recursive: true });

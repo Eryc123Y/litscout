@@ -217,6 +217,7 @@ export function FullPaper({
   timezone,
   topics,
   keywordOnly,
+  semanticSearch,
 }: {
   paper?: WebPaper;
   base: string;
@@ -225,6 +226,7 @@ export function FullPaper({
   timezone: string;
   topics: string[];
   keywordOnly?: boolean;
+  semanticSearch?: boolean;
 }) {
   return (
     <main id="main" className="reader-page">
@@ -238,6 +240,7 @@ export function FullPaper({
             topics={topics}
             privateActions={base === "/app"}
             keywordOnly={keywordOnly}
+            semanticSearch={semanticSearch}
           />
         </PageAnnouncements>
       ) : (

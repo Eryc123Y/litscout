@@ -19,6 +19,10 @@ import {
 import type { FeedApi } from "./api";
 import { chunks } from "./api";
 import { topicsFor, type Topic } from "./topics";
+import {
+  hybridSemanticRecall,
+  type EmbeddingProvider,
+} from "./embeddings/index";
 import { dedupe, type LegacyRecord } from "./dedupe";
 import { nextStatus } from "./status";
 import { listingCursorSchema } from "./contracts/limits";
@@ -272,14 +276,67 @@ async function uploadGained(
   }
   return reports;
 }
+export interface DailySemanticRecallConfig {
+  readonly provider: EmbeddingProvider;
+  readonly topK: number;
+  readonly minScore: number;
+  readonly maxCandidates: number;
+  readonly prototypes?: readonly string[];
+  readonly warn?: (message: string) => void;
+}
+
+async function applySemanticRecall(
+  fresh: PaperInput[],
+  topics: readonly Topic[],
+  recall: DailySemanticRecallConfig | undefined,
+  warnings: string[],
+): Promise<PaperInput[]> {
+  if (!recall || fresh.length === 0) return fresh;
+  const recallInput = fresh.map((paper) => ({
+    paperId: paper.key,
+    title: paper.title,
+    abstract: paper.abstract,
+  }));
+  const result = await hybridSemanticRecall(
+    recallInput,
+    topics,
+    recall.provider,
+    {
+      topK: recall.topK,
+      minScore: recall.minScore,
+      maxCandidates: recall.maxCandidates,
+      prototypes: recall.prototypes,
+      warn: recall.warn,
+    },
+  );
+  if (result.degraded && result.warning) {
+    warnings.push(result.warning);
+    return fresh;
+  }
+  if (result.semanticAddedIds.length === 0) return fresh;
+  const addedSet = new Set(result.semanticAddedIds);
+  return fresh.map((paper) =>
+    addedSet.has(paper.key) ? { ...paper, shortlisted: true } : paper,
+  );
+}
+
 async function uploadDay(
   api: FeedApi,
   day: string,
   papers: PaperInput[],
   prior: History,
   topics: readonly Topic[],
+  semanticRecall?: DailySemanticRecallConfig,
 ) {
-  const chosen = preparePapers(papers, prior, topics);
+  const base = preparePapers(papers, prior, topics);
+  const warnings: string[] = [];
+  const fresh = await applySemanticRecall(
+    base.fresh,
+    topics,
+    semanticRecall,
+    warnings,
+  );
+  const chosen = { ...base, fresh };
   // Count matching papers already stored for this day when resuming an upload.
   const stored = new Set(
     prior.find((d) => d.day === day)?.items.map(externalId),
@@ -321,6 +378,7 @@ async function uploadDay(
     skipped: reports.reduce((n, r) => n + r.skipped, 0),
     invalid: reports.flatMap((r) => r.invalid),
     chunks: reports,
+    warnings,
   };
 }
 function signalUpdates(entry: HistoryDay, signals: Record<string, number>) {
@@ -471,6 +529,7 @@ export async function dailyFetch(
   api: FeedApi,
   crawl: Crawl,
   topics: readonly Topic[],
+  semanticRecall?: DailySemanticRecallConfig,
 ) {
   z.iso.date().parse(day);
   const days = await readDays(api);
@@ -506,7 +565,7 @@ export async function dailyFetch(
     cursor?.value,
   );
   if (short) return short;
-  const uploaded = await uploadDays(result, api, prior, topics);
+  const uploaded = await uploadDays(result, api, prior, topics, semanticRecall);
   const { deferred } = uploaded;
   const signals = await refreshSignals(api, prior, result.signals);
   if (result.cursor && !deferred && result.cursor !== cursor?.value)
@@ -542,6 +601,7 @@ async function uploadDays(
   api: FeedApi,
   prior: History,
   topics: readonly Topic[],
+  semanticRecall?: DailySemanticRecallConfig,
 ) {
   let added = 0,
     arxivAdded = 0,
@@ -550,12 +610,20 @@ async function uploadDays(
     deferred = result.deferred ?? 0,
     staged = prior;
   const invalid: InvalidRecord[] = [],
-    reports: ChunkReport[] = [];
+    reports: ChunkReport[] = [],
+    warnings: string[] = [];
   let skipped = 0;
   for (const [date, papers] of Object.entries(result.days).sort(([a], [b]) =>
     a.localeCompare(b),
   )) {
-    const stats = await uploadDay(api, date, papers, staged, topics);
+    const stats = await uploadDay(
+      api,
+      date,
+      papers,
+      staged,
+      topics,
+      semanticRecall,
+    );
     added += stats.added;
     arxivAdded += stats.arxivAdded;
     venuesAdded += stats.venuesAdded;
@@ -564,6 +632,7 @@ async function uploadDays(
     skipped += stats.skipped;
     invalid.push(...stats.invalid);
     reports.push(...stats.chunks);
+    warnings.push(...stats.warnings);
     const updated = await loadHistory(api, date, date);
     staged = [...staged.filter((d) => d.day !== date), ...updated];
   }
@@ -576,6 +645,7 @@ async function uploadDays(
     skipped,
     invalid,
     chunks: reports,
+    warnings,
   };
 }
 
@@ -618,7 +688,7 @@ function fetchReport(
       "New, deduplicated non-arXiv venue papers deferred by the 150-paper limit per feed day. arXiv papers, duplicates and invalid records are excluded. Venue progress is retained so the next fetch can retry these papers.",
     gained,
     signalsUpdated,
-    warnings: result.warnings ?? [],
+    warnings: [...(result.warnings ?? []), ...stats.warnings],
     diagnostics: result.diagnostics ?? [],
     invalid: [...(result.invalid ?? []), ...stats.invalid],
     skipped: (result.invalid?.length ?? 0) + stats.skipped,

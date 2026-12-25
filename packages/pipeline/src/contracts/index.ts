@@ -524,6 +524,17 @@ export const schemas = {
       )
       .max(100)
       .optional(),
+    /** Optional Stage-2 semantic taste pre-ranking scores (opt-in via embeddings.tasteRanking). */
+    semanticTasteScores: z
+      .array(
+        z.object({
+          paperId: text,
+          score: z.number().finite(),
+          mode: z.enum(["prototype", "linear"]),
+        }),
+      )
+      .max(500)
+      .optional(),
   }),
   weekly: z.strictObject({
     day: daySchema,

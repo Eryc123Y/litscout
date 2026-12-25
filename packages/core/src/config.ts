@@ -7,6 +7,7 @@ import {
   fallbackSchema,
 } from "./agent-config";
 import { digestSuggestionLimit, ingestLimitsSchema } from "./ingest-limits";
+import { embeddingConfigSchema } from "./embedding-config";
 const count = z.number().int().min(0);
 const strings = z.array(z.string().min(1));
 /** One vault tag, or a list of tags that all mean the same note kind. */
@@ -311,6 +312,7 @@ export const configSchema = z.strictObject({
   mcp: z
     .strictObject({ researchTools: z.boolean().default(false) })
     .prefault({}),
+  embeddings: embeddingConfigSchema,
 });
 export type LitScoutConfig = z.output<typeof configSchema>;
 

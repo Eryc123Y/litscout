@@ -17,6 +17,7 @@ import { instanceSchema } from "@litscout/pipeline/web-contracts";
 import type { InstanceInfo } from "@litscout/pipeline/web-contracts";
 import type { AppEnv } from "./env";
 import type { WorkerBindings } from "./api-auth";
+import { parseWorkerEmbeddingConfig } from "./embeddings-api";
 const displaySchema = instanceSchema.omit({ publicFeed: true });
 const defaultDisplay = {
   name: "LitScout",
@@ -30,17 +31,20 @@ let cached:
       raw: string;
       publicFeed: boolean;
       legacyOff: boolean;
+      embeddingsRaw: string;
       info: InstanceInfo;
     }
   | undefined;
 export function instanceInfo(env: AppEnv): InstanceInfo {
   const raw = env.INSTANCE_CONFIG ?? "{}",
     publicFeed = env.PUBLIC_FEED === "true",
-    legacyOff = env.LEGACY_REDIRECTS === "false";
+    legacyOff = env.LEGACY_REDIRECTS === "false",
+    embeddingsRaw = env.EMBEDDINGS_CONFIG ?? "";
   if (
     cached?.raw === raw &&
     cached.publicFeed === publicFeed &&
-    cached.legacyOff === legacyOff
+    cached.legacyOff === legacyOff &&
+    cached.embeddingsRaw === embeddingsRaw
   )
     return cached.info;
   let config: unknown = {};
@@ -49,13 +53,17 @@ export function instanceInfo(env: AppEnv): InstanceInfo {
   } catch {
     /* Optional display config fails closed. */
   }
-  const parsed = displaySchema.safeParse(config),
-    info = {
-      ...(parsed.success ? parsed.data : defaultDisplay),
-      publicFeed,
-      ...(legacyOff ? { legacyRedirects: false } : {}),
-    };
-  cached = { raw, publicFeed, legacyOff, info };
+  const parsed = displaySchema.safeParse(config);
+  const semanticSearch =
+    Boolean(parsed.success && parsed.data.semanticSearch) ||
+    Boolean(parseWorkerEmbeddingConfig(env)?.enabled);
+  const info = {
+    ...(parsed.success ? parsed.data : defaultDisplay),
+    publicFeed,
+    ...(legacyOff ? { legacyRedirects: false } : {}),
+    ...(semanticSearch ? { semanticSearch: true } : {}),
+  };
+  cached = { raw, publicFeed, legacyOff, embeddingsRaw, info };
   return info;
 }
 const publicUnread = z.never();

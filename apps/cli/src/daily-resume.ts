@@ -7,7 +7,9 @@ import {
   dailyFetch,
   DailyPaperRejectionLimit,
   type Crawl,
+  type DailySemanticRecallConfig,
 } from "@litscout/pipeline/daily";
+import { cliEmbeddingProvider } from "./embeddings-command";
 import type { FeedApi } from "@litscout/pipeline/api";
 import { isRejectedPaper } from "@litscout/pipeline/ingest-batching";
 import {
@@ -130,20 +132,37 @@ export async function dailyFetchResuming(
       return response;
     },
   };
-  const result = await dailyFetch(day, checkedApi, crawl, config.topics).catch(
-    (error: unknown) => {
-      if (
-        !(error instanceof IncompleteDailyWrite) &&
-        !(error instanceof DailyPaperRejectionLimit)
-      )
-        throw error;
-      return {
-        status: "error" as const,
-        day,
-        message: `${error.message} Retry with the saved checkpoint.`,
+  let semanticRecall: DailySemanticRecallConfig | undefined;
+  if (config.embeddings.enabled && config.embeddings.semanticRecall.enabled) {
+    const provider = cliEmbeddingProvider(deps, config);
+    if (provider) {
+      semanticRecall = {
+        provider,
+        topK: config.embeddings.semanticRecall.topK,
+        minScore: config.embeddings.semanticRecall.minScore,
+        maxCandidates: config.embeddings.semanticRecall.maxCandidates,
+        warn: (message) => (deps.flow?.warn ?? console.warn)(message),
       };
-    },
-  );
+    }
+  }
+  const result = await dailyFetch(
+    day,
+    checkedApi,
+    crawl,
+    config.topics,
+    semanticRecall,
+  ).catch((error: unknown) => {
+    if (
+      !(error instanceof IncompleteDailyWrite) &&
+      !(error instanceof DailyPaperRejectionLimit)
+    )
+      throw error;
+    return {
+      status: "error" as const,
+      day,
+      message: `${error.message} Retry with the saved checkpoint.`,
+    };
+  });
   if (result.status === "error") return result;
   if (result.status === "budget-short") return result;
   if (result.status !== "exists")

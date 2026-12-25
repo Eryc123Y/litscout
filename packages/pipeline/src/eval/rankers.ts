@@ -1,5 +1,14 @@
-import type { EvalCandidate, EvalDayRecord } from "./dataset";
+import {
+  isHumanVerifiedLabel,
+  type EvalCandidate,
+  type EvalDayRecord,
+} from "./dataset";
 import { evaluateRankings, type EvalSummary, type RankedDay } from "./metrics";
+import {
+  rankSemanticTaste,
+  type SemanticTasteOptions,
+  type SemanticTasteResult,
+} from "../embeddings/taste-ranker";
 
 const stopwords = new Set([
   "the",
@@ -74,7 +83,9 @@ export function rankBaselineB(
     const labels = new Map(h.labels.map((l) => [l.paperId, l]));
     for (const c of h.candidates) {
       const label = labels.get(c.paperId);
-      if (!label) continue;
+      // Gate 0 label hygiene: skip unjudged/unseen items and automated labels
+      // so Baseline B never treats unreviewed papers as negative feedback.
+      if (!label || !isHumanVerifiedLabel(label)) continue;
       totalTrainDocs++;
       const tokens = tokenize(candidateText(c));
       const unique = new Set(tokens);
@@ -186,7 +197,19 @@ export type ThreeWayBenchmark = {
   baselineA: EvalSummary;
   baselineB: EvalSummary;
   candidateC: EvalSummary;
+  /** Optional Candidate D (two-tier scientific embedding taste pre-ranker). */
+  candidateD?: EvalSummary;
 };
+
+/** Candidate D: two-tier semantic taste pre-ranker over frozen paper embeddings. */
+export function rankCandidateD(
+  day: EvalDayRecord,
+  historyDays: readonly EvalDayRecord[],
+  embeddings: ReadonlyMap<string, Float32Array>,
+  options: SemanticTasteOptions = {},
+): SemanticTasteResult {
+  return rankSemanticTaste(day, historyDays, embeddings, options);
+}
 
 export function runThreeWayBenchmark(
   days: readonly EvalDayRecord[],
@@ -195,12 +218,16 @@ export function runThreeWayBenchmark(
       day: EvalDayRecord,
       historyDays: readonly EvalDayRecord[],
     ) => RankedDay;
+    /** Optional paper embeddings map enabling Candidate D offline evaluation. */
+    embeddings?: ReadonlyMap<string, Float32Array>;
+    semanticOptions?: SemanticTasteOptions;
   } = {},
 ): ThreeWayBenchmark {
   const ordered = [...days].sort((a, b) => a.day.localeCompare(b.day));
   const rankingsA: RankedDay[] = [];
   const rankingsB: RankedDay[] = [];
   const rankingsC: RankedDay[] = [];
+  const rankingsD: RankedDay[] = [];
 
   for (let i = 0; i < ordered.length; i++) {
     const day = ordered[i]!;
@@ -212,11 +239,24 @@ export function runThreeWayBenchmark(
         ? options.candidateRanker(day, history)
         : rankCandidateC(day),
     );
+    if (options.embeddings) {
+      rankingsD.push(
+        rankCandidateD(
+          day,
+          history,
+          options.embeddings,
+          options.semanticOptions,
+        ),
+      );
+    }
   }
 
   return {
     baselineA: evaluateRankings(ordered, rankingsA),
     baselineB: evaluateRankings(ordered, rankingsB),
     candidateC: evaluateRankings(ordered, rankingsC),
+    ...(options.embeddings
+      ? { candidateD: evaluateRankings(ordered, rankingsD) }
+      : {}),
   };
 }

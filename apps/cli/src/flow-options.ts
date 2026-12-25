@@ -25,6 +25,8 @@ export function flowOptions(
         "accept-overlap",
         "over-cap",
         "import",
+        "semantic",
+        "library-only",
       ].includes(key)
     )
       values[key] = "true";
