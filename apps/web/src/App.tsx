@@ -39,7 +39,13 @@ const Settings = lazy(() =>
   import("./Settings").then((m) => ({ default: m.Settings })),
 );
 export type PageProps = { isPublic: boolean; instance: InstanceInfo };
-export function App() {
+export type AppProps = {
+  /** Override for full-document redirects into `/app/*` (used by unit tests). */
+  onPrivateRedirect?: (target: string) => void;
+};
+const defaultPrivateRedirect = (target: string) =>
+  window.location.replace(target);
+export function App({ onPrivateRedirect = defaultPrivateRedirect }: AppProps) {
   return (
     <>
       <a
@@ -48,11 +54,15 @@ export function App() {
       >
         Skip to content
       </a>
-      <AppContent />
+      <AppContent onPrivateRedirect={onPrivateRedirect} />
     </>
   );
 }
-function AppContent() {
+function AppContent({
+  onPrivateRedirect,
+}: {
+  onPrivateRedirect: (target: string) => void;
+}) {
   const instance = useInstance(),
     theme = useTheme();
   const location = useLocation(),
@@ -67,11 +77,24 @@ function AppContent() {
           isPublic && instance.data.publicFeed,
           instance.data.topics,
         );
-        if (target) navigate(target, { replace: true });
+        if (target) {
+          // On a private instance, crossing from `/` into `/app/*` must use a
+          // full document navigation so Cloudflare Access can intercept and
+          // authenticate `/app/*` instead of failing on a client-side API fetch.
+          if (
+            isPublic &&
+            !instance.data.publicFeed &&
+            target.startsWith("/app/")
+          ) {
+            onPrivateRedirect(target);
+          } else {
+            navigate(target, { replace: true });
+          }
+        }
       }
       document.documentElement.lang = instance.data.language;
     }
-  }, [instance.data, isPublic, location.hash, navigate]);
+  }, [instance.data, isPublic, location.hash, navigate, onPrivateRedirect]);
   if (instance.isPending || instance.isError)
     return (
       <>

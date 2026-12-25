@@ -45,6 +45,13 @@ it("sends the old index page and auto-trailing-slash variants to the reader, kee
     status: 301,
     to: "/?json=cs.CV&keywords=stereo",
   });
+  const head = await app.request(
+    "https://reader.example/index.html?x=1",
+    { method: "HEAD", redirect: "manual" },
+    env,
+  );
+  expect(head.status).toBe(301);
+  expect(head.headers.get("location")).toBe("/?x=1");
 });
 
 it("sends the old keyword statistics page and slash variants to Trends", async () => {

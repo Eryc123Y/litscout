@@ -72,6 +72,10 @@ tar -xzf /tmp/litscout-release.tgz -C ~/litscout/releases/$STAMP
 cd ~/litscout/releases/$STAMP
 npm_config_cache=~/tmp/npm-cache npm install --omit=dev --no-audit --no-fund
 rm -rf ~/tmp/npm-cache
+# Optional: reclaim ~45-63 MB by pruning unused canvas/sharp native packages
+# (never pass --omit=optional to npm install; workerd needs its optional binary).
+node scripts/prune-optional-deps.mjs --dry-run
+node scripts/prune-optional-deps.mjs
 ln -sfn ~/litscout/releases/$STAMP ~/litscout/current
 echo "alias litscout='node ~/litscout/current/dist/index.js'" >> ~/.bashrc
 alias litscout='node ~/litscout/current/dist/index.js'
@@ -193,14 +197,16 @@ The reader (`/app`), the API (`/api/v1`) and MCP (`/mcp`) are all served on
 ```sh
 litscout token create --name scheduler --scopes read,ingest --save-only \
   --config ~/litscout/etc/litscout.config.ts
-litscout doctor --config ~/litscout/etc/litscout.config.ts
+litscout doctor --live --config ~/litscout/etc/litscout.config.ts
 ```
 
 Add `vault` to the scopes if a vault machine will sync an Obsidian vault
 ([vault sync](self-host.md#obsidian-vault-sync)). On a server, `doctor`
 skips the Cloudflare checks (`cf`, D1 usage, the 500 MB D1 limit) and
 checks the server's storage against its 5 GB cap, the newest snapshot and the
-last scheduled runs instead.
+last scheduled runs instead. Passing `--live` also probes live OAuth discovery
+on `instance.publicUrl` and Cloudflare Access route boundaries on
+`instance.webUrl` when Access is configured.
 
 ## 11. Agent clients (optional)
 

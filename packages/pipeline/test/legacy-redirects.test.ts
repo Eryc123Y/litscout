@@ -19,6 +19,15 @@ describe("normalizeLegacyPaperId", () => {
     expect(normalizeLegacyPaperId("arXiv:math.GT/0309136v2")).toBe(
       "math.GT/0309136",
     );
+    expect(normalizeLegacyPaperId("https://arxiv.org/abs/2611.00001v2")).toBe(
+      "2611.00001",
+    );
+    expect(
+      normalizeLegacyPaperId("https://www.arxiv.org/pdf/2611.00001v3.pdf"),
+    ).toBe("2611.00001");
+    expect(
+      normalizeLegacyPaperId("http://arxiv.org/abs/hep-th/9901001v1"),
+    ).toBe("hep-th/9901001");
     expect(normalizeLegacyPaperId("doi:10.1109/tvcg.2026.3747406")).toBe(
       "doi:10.1109/tvcg.2026.3747406",
     );
@@ -125,6 +134,7 @@ describe("resolveLegacyHash", () => {
     ["#day=2026-11-17", "/public/days/2026-11-17"],
     ["#?day=2026-11-17", "/public/days/2026-11-17"],
     ["#day=2026-11-17&from=2026-11-10", "/public/days/2026-11-17"],
+    ["#day=&from=2026-11-10", "/public/days/2026-11-10"],
     ["#from=2026-11-10", "/public/days/2026-11-10"],
     ["#from=invalid", "/public/today"],
     ["#day=2026-02-30", "/public/today"],
@@ -202,6 +212,7 @@ describe("resolveLegacyHash", () => {
     ["#category=cs.CV", "/public/today"],
     // Weekly venue stream: Monday, mid-week date, invalid week, and open venue paper.
     ["#stream=venues&week=2026-11-09", "/public/days?before=2026-11-16"],
+    ["#stream=VENUES&week=2026-11-09", "/public/days?before=2026-11-16"],
     ["#stream=venues&week=2026-11-12", "/public/days?before=2026-11-16"],
     ["#stream=venues&week=bad", "/public/days"],
     ["#stream=venues", "/public/days"],
@@ -304,6 +315,10 @@ describe("resolveLegacyPathRedirect", () => {
       { status: 301, location: "/?x=1" },
     ],
     [
+      "https://reader.example/daily-arXiv-ai-enhanced//index.html?x=1",
+      { status: 301, location: "/?x=1" },
+    ],
+    [
       "https://reader.example/daily-arXiv-ai-enhanced/statistic.html",
       { status: 302, location: "/app/trends" },
     ],
@@ -332,6 +347,18 @@ describe("resolveLegacyPathRedirect", () => {
     expect(
       resolveLegacyPathRedirect(
         new URL("https://old-reader.example//evil.example/path"),
+        {
+          webUrl: "https://reader.example",
+          redirectHosts: ["old-reader.example"],
+        },
+      ),
+    ).toEqual({
+      status: 301,
+      location: "https://reader.example/evil.example/path",
+    });
+    expect(
+      resolveLegacyPathRedirect(
+        new URL("https://old-reader.example/\\evil.example/path"),
         {
           webUrl: "https://reader.example",
           redirectHosts: ["old-reader.example"],
