@@ -278,6 +278,7 @@ function promptAt(input: DigestInput, config: LitScoutConfig, level: number) {
     fulltext,
     preferenceProfile,
     anchorExamples,
+    semanticTasteScores,
     ...restContext
   } = input;
   const compressedAnchors = promptAnchorExamples(anchorExamples, level);
@@ -285,12 +286,16 @@ function promptAt(input: DigestInput, config: LitScoutConfig, level: number) {
     ...restContext,
     ...(preferenceProfile ? { preferenceProfile } : {}),
     ...(compressedAnchors ? { anchorExamples: compressedAnchors } : {}),
+    ...(semanticTasteScores?.length ? { semanticTasteScores } : {}),
   };
   const block = (tag: string, data: unknown) =>
     `<${tag}>\n${JSON.stringify(data).replaceAll("<", "\\u003c")}\n</${tag}>`;
+  const semanticNote = semanticTasteScores?.length
+    ? "Also consider semanticTasteScores as an advisory Stage-2 pre-ranking prior alongside briefs and abstracts. "
+    : "";
   const prefNote = preferenceProfile
-    ? `Use preferenceProfile (version "${preferenceProfile.version}") and anchorExamples (positive, rescue_fn, tier1_fp) as long-term taste signals, alongside briefs. Set preferenceVersion to "${preferenceProfile.version}" and triagePlan.preferenceVersion to "${preferenceProfile.version}". `
-    : `Set preferenceVersion and triagePlan.preferenceVersion to null unless preferenceProfile is supplied. `;
+    ? `Use preferenceProfile (version "${preferenceProfile.version}") and anchorExamples (positive, rescue_fn, tier1_fp) as long-term taste signals, alongside briefs. ${semanticNote}Set preferenceVersion to "${preferenceProfile.version}" and triagePlan.preferenceVersion to "${preferenceProfile.version}". `
+    : `${semanticNote}Set preferenceVersion and triagePlan.preferenceVersion to null unless preferenceProfile is supplied. `;
   return (
     "Write a LitScout daily digest. Return only a JSON object matching this schema: " +
     draftSchemaText() +

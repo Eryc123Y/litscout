@@ -4,15 +4,23 @@ export type SourceKeyMode = "prompt" | "skip" | "env";
 export interface SourceKeyDeps {
   readonly sourceKeyMode?: SourceKeyMode;
   readonly env?: Readonly<Record<string, string | undefined>>;
+  /** Optional config env var name (`embeddings.apiKeyEnv`) mapped to Worker secret `EMBEDDINGS_API_KEY`. */
+  readonly embeddingKeyEnv?: string;
   readonly isTTY?: boolean;
   prompt: (label: string, secret?: boolean) => Promise<string>;
 }
-const keys = ["S2_API_KEY", "OPENALEX_API_KEY", "CORE_API_KEY"] as const;
+const keys = [
+  "S2_API_KEY",
+  "OPENALEX_API_KEY",
+  "CORE_API_KEY",
+  "EMBEDDINGS_API_KEY",
+] as const;
 const modeSchema = z.enum(["prompt", "skip", "env"]);
 const envSchema = z.object({
   S2_API_KEY: z.string().optional(),
   OPENALEX_API_KEY: z.string().optional(),
   CORE_API_KEY: z.string().optional(),
+  EMBEDDINGS_API_KEY: z.string().optional(),
 });
 export function deploymentKeyMode(
   deps: SourceKeyDeps,
@@ -32,9 +40,15 @@ export async function sourceKeys(
   if (mode === "skip") return {};
   if (mode === "env") {
     const env = deps.env ?? process.env;
-    const input = envSchema.parse(
-      Object.fromEntries(keys.map((key) => [key, env[key]])),
-    );
+    const embeddingRaw =
+      (deps.embeddingKeyEnv ? env[deps.embeddingKeyEnv] : undefined) ??
+      env.EMBEDDINGS_API_KEY;
+    const input = envSchema.parse({
+      S2_API_KEY: env.S2_API_KEY,
+      OPENALEX_API_KEY: env.OPENALEX_API_KEY,
+      CORE_API_KEY: env.CORE_API_KEY,
+      EMBEDDINGS_API_KEY: embeddingRaw,
+    });
     return Object.fromEntries(
       keys.flatMap((key) => {
         const value = input[key]?.trim();

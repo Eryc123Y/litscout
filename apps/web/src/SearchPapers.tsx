@@ -18,7 +18,7 @@ import {
   CommandEmpty,
 } from "./components/ui/command";
 import { MathText } from "./math-text";
-import { usePaperSearch } from "./api";
+import { usePaperSearch, useSemanticPaperSearch } from "./api";
 import { formatDay } from "./format";
 import { originFor } from "./origin";
 import { kindLabels } from "./venue-kinds";
@@ -53,6 +53,7 @@ export function SearchPapers({
   everyDay = false,
   day,
   topVenues = [],
+  semanticSearch = false,
 }: {
   /** The day's search, from the address. */
   q?: string;
@@ -69,6 +70,8 @@ export function SearchPapers({
   day?: string;
   /** The instance's top venues; the Top venues toggle shows when set. */
   topVenues?: string[];
+  /** Enable opt-in semantic search toggle when instance embeddings are active. */
+  semanticSearch?: boolean;
 }) {
   const [open, setOpen] = useState(false),
     trigger = useRef<HTMLButtonElement>(null),
@@ -79,11 +82,21 @@ export function SearchPapers({
     timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
     onSearchRef = useRef(onSearch),
     [venues, setVenues] = useState({ kind: "", top: false }),
+    [semanticMode, setSemanticMode] = useState(false),
     kindId = useId();
   const navigate = useNavigate();
   const location = useLocation();
-  const others = usePaperSearch(term, everyDay && open, venues);
-  const hits = (others.data?.items ?? []).filter((hit) => hit.day !== day);
+  const useSemantic = semanticSearch && semanticMode;
+  const others = usePaperSearch(term, everyDay && open && !useSemantic, venues);
+  const semanticOthers = useSemanticPaperSearch(
+    term,
+    everyDay && open && useSemantic,
+    venues,
+  );
+  const activeHits: (PaperSearchHit & { score?: number })[] = useSemantic
+    ? (semanticOthers.data?.items ?? [])
+    : (others.data?.items ?? []);
+  const hits = activeHits.filter((hit) => hit.day !== day);
   const dayMode = Boolean(onSearch);
   useEffect(() => {
     onSearchRef.current = onSearch;
@@ -116,15 +129,18 @@ export function SearchPapers({
   const settled = term.trim();
   const tooShort = settled.length > 0 && Array.from(settled).length < 3;
   const empty =
-    searching || others.isFetching
+    searching || others.isFetching || semanticOthers.isFetching
       ? "Searching…"
       : tooShort
         ? "Enter at least three characters."
-        : !dayMode && !settled
-          ? "Type a few words of a title or summary."
-          : dayMode || venues.kind || venues.top
-            ? "No papers match these filters."
-            : "No papers match.";
+        : useSemantic && semanticOthers.data?.degraded
+          ? (semanticOthers.data.message ??
+            "Semantic search is currently unavailable.")
+          : !dayMode && !settled
+            ? "Type a few words of a title or summary."
+            : dayMode || venues.kind || venues.top
+              ? "No papers match these filters."
+              : "No papers match.";
   return (
     <>
       <Button
@@ -219,6 +235,16 @@ export function SearchPapers({
                 Top venues
               </Toggle>
             )}
+            {semanticSearch && (
+              <Toggle
+                size="sm"
+                className="px-3"
+                pressed={semanticMode}
+                onPressedChange={setSemanticMode}
+              >
+                Semantic
+              </Toggle>
+            )}
           </div>
         )}
         <CommandList aria-label="Paper search results">
@@ -266,6 +292,14 @@ export function SearchPapers({
                 >
                   <MathText text={hit.title} />
                   <span className="ml-auto flex shrink-0 items-baseline gap-1 text-xs text-muted-foreground">
+                    {hit.score !== undefined && (
+                      <>
+                        <span className="shrink-0 tabular-nums">
+                          {Math.round(hit.score * 100)}%
+                        </span>
+                        <span aria-hidden="true">·</span>
+                      </>
+                    )}
                     {hit.venue && (
                       <>
                         <span

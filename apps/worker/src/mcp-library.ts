@@ -22,6 +22,16 @@ import { userDay } from "./instance-day";
 import { allowLibraryWrite } from "./library-write-limit";
 import { instanceInfo } from "./public-feed";
 import { logToolError, paperRef } from "./diagnostics";
+import { semanticMcpSchemas } from "@litscout/pipeline/embedding-contracts";
+import {
+  findSimilarPapers,
+  searchByEmbeddingVector,
+} from "@litscout/db/embeddings";
+import {
+  isWorkerEmbeddingProviderReachable,
+  parseWorkerEmbeddingConfig,
+  workerEmbeddingProvider,
+} from "./embeddings-api";
 
 const kindFor = {
   read: "open",
@@ -179,6 +189,83 @@ export function registerLibraryTools(
           };
         }),
     );
+  const embeddingCfg = parseWorkerEmbeddingConfig(env);
+  if (read && embeddingCfg?.enabled) {
+    if (isWorkerEmbeddingProviderReachable(env, embeddingCfg)) {
+      server.registerTool(
+        "semantic_search",
+        {
+          description:
+            "Search stored LitScout papers or the personal library using a natural-language research query via the configured scientific embedding provider. Set libraryOnly=true to restrict hits to saved library entries.",
+          inputSchema: semanticMcpSchemas.semantic_search,
+          annotations: { readOnlyHint: true, openWorldHint: false },
+        },
+        async ({ q, limit, libraryOnly, kind, top }) =>
+          run(async () => {
+            const provider = workerEmbeddingProvider(env);
+            if (!provider) {
+              return {
+                items: [],
+                modelId: null,
+                dims: null,
+                quantType: null,
+                scanned: 0,
+                degraded: true,
+                message: "Semantic search is disabled on this instance",
+              };
+            }
+            let queryVec: Float32Array;
+            try {
+              const [encoded] = await provider.embedQueries([q]);
+              queryVec = encoded!;
+            } catch {
+              return {
+                items: [],
+                modelId: provider.model,
+                dims: provider.dimensions,
+                quantType: provider.quantization,
+                scanned: 0,
+                degraded: true,
+                message:
+                  "Embedding provider unavailable; fall back to search_library",
+              };
+            }
+            return await searchByEmbeddingVector(env.DB!, queryVec, {
+              modelId: provider.model,
+              dims: provider.dimensions,
+              quantType: provider.quantization,
+              limit,
+              libraryOnly,
+              kind,
+              top,
+              topVenues: instanceInfo(env).topVenues,
+            });
+          }),
+      );
+    }
+    server.registerTool(
+      "find_similar_papers",
+      {
+        description:
+          "Find nearest-neighbor papers in LitScout for a stored paper ID using precomputed document embeddings (no external provider call). Set libraryOnly=true to search only within saved library papers.",
+        inputSchema: semanticMcpSchemas.find_similar_papers,
+        annotations: { readOnlyHint: true, openWorldHint: false },
+      },
+      async ({ paperId, limit, libraryOnly }) =>
+        run(
+          () =>
+            findSimilarPapers(env.DB!, paperId, {
+              limit,
+              libraryOnly,
+              modelId: embeddingCfg.model,
+              dims: embeddingCfg.dimensions,
+              quantType: embeddingCfg.quantization,
+            }),
+          undefined,
+          "Paper not found",
+        ),
+    );
+  }
   if (!write) return;
   server.registerTool(
     "save_paper",

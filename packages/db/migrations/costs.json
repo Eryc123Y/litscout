@@ -263,5 +263,9 @@
   "0028_triage_tiers_and_feedback.sql": {
     "fixed": 12,
     "counts": []
+  },
+  "0029_paper_embeddings.sql": {
+    "fixed": 12,
+    "counts": []
   }
 }

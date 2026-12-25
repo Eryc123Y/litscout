@@ -1,5 +1,10 @@
 import path from "node:path";
-import { vaultTagLabel, type LitScoutConfig } from "@litscout/core";
+import {
+  isLoopbackEmbeddingUrl,
+  toWorkerEmbeddingConfig,
+  vaultTagLabel,
+  type LitScoutConfig,
+} from "@litscout/core";
 import { topVenueNames } from "./venue-crawl";
 /** Vault settings stay outside the public display config. */
 export function webVars(config: LitScoutConfig, topVenues: string[] = []) {
@@ -28,6 +33,11 @@ export function webVars(config: LitScoutConfig, topVenues: string[] = []) {
       ...(config.agent.mode === "none" ? { keywordOnly: true } : {}),
       ...(topVenues.length ? { topVenues } : {}),
       ...(!config.instance.legacyRedirects ? { legacyRedirects: false } : {}),
+      ...(config.embeddings.enabled ? { similarPapers: true } : {}),
+      ...(config.embeddings.enabled &&
+      !isLoopbackEmbeddingUrl(config.embeddings.baseUrl)
+        ? { semanticSearch: true }
+        : {}),
     }),
   };
 }
@@ -42,6 +52,13 @@ export async function deploymentVars(config: LitScoutConfig, cwd: string) {
       await topVenueNames(path.resolve(cwd, config.sources.venues.watchlist)),
     ),
     MCP_RESEARCH_TOOLS: String(config.mcp.researchTools),
+    ...(config.embeddings.enabled
+      ? {
+          EMBEDDINGS_CONFIG: JSON.stringify(
+            toWorkerEmbeddingConfig(config.embeddings),
+          ),
+        }
+      : {}),
     ...(config.library.unpaywallEmail
       ? { UNPAYWALL_EMAIL: config.library.unpaywallEmail }
       : {}),

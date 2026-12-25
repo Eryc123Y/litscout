@@ -305,6 +305,7 @@ function PanelPaper({
       timezone={info?.timezone ?? "UTC"}
       topics={info?.topics ?? []}
       keywordOnly={info?.keywordOnly === true}
+      semanticSearch={Boolean(info?.similarPapers ?? info?.semanticSearch)}
       fullHref={`/app/papers/${encodeURIComponent(id)}${source ? `?${new URLSearchParams({ source })}` : ""}`}
     />
   );

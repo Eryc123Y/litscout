@@ -17,6 +17,10 @@ import { instanceSchema } from "@litscout/pipeline/web-contracts";
 import type { InstanceInfo } from "@litscout/pipeline/web-contracts";
 import type { AppEnv } from "./env";
 import type { WorkerBindings } from "./api-auth";
+import {
+  isWorkerEmbeddingProviderReachable,
+  parseWorkerEmbeddingConfig,
+} from "./embeddings-api";
 const displaySchema = instanceSchema.omit({ publicFeed: true });
 const defaultDisplay = {
   name: "LitScout",
@@ -30,17 +34,26 @@ let cached:
       raw: string;
       publicFeed: boolean;
       legacyOff: boolean;
+      embeddingsRaw: string;
+      runtime: string;
+      localDev: string;
       info: InstanceInfo;
     }
   | undefined;
 export function instanceInfo(env: AppEnv): InstanceInfo {
   const raw = env.INSTANCE_CONFIG ?? "{}",
     publicFeed = env.PUBLIC_FEED === "true",
-    legacyOff = env.LEGACY_REDIRECTS === "false";
+    legacyOff = env.LEGACY_REDIRECTS === "false",
+    embeddingsRaw = env.EMBEDDINGS_CONFIG ?? "",
+    runtime = env.LITSCOUT_RUNTIME ?? "",
+    localDev = env.LOCAL_DEV ?? "";
   if (
     cached?.raw === raw &&
     cached.publicFeed === publicFeed &&
-    cached.legacyOff === legacyOff
+    cached.legacyOff === legacyOff &&
+    cached.embeddingsRaw === embeddingsRaw &&
+    cached.runtime === runtime &&
+    cached.localDev === localDev
   )
     return cached.info;
   let config: unknown = {};
@@ -49,13 +62,35 @@ export function instanceInfo(env: AppEnv): InstanceInfo {
   } catch {
     /* Optional display config fails closed. */
   }
-  const parsed = displaySchema.safeParse(config),
-    info = {
-      ...(parsed.success ? parsed.data : defaultDisplay),
-      publicFeed,
-      ...(legacyOff ? { legacyRedirects: false } : {}),
-    };
-  cached = { raw, publicFeed, legacyOff, info };
+  const parsed = displaySchema.safeParse(config);
+  const embCfg = parseWorkerEmbeddingConfig(env);
+  const similarPapers =
+    Boolean(parsed.success && parsed.data.similarPapers) ||
+    Boolean(embCfg?.enabled);
+  // Live query search is advertised only when this Worker runtime can reach
+  // the configured embedding endpoint (non-loopback HTTPS, or loopback on own server).
+  const semanticSearch = embCfg
+    ? isWorkerEmbeddingProviderReachable(env, embCfg)
+    : Boolean(parsed.success && parsed.data.semanticSearch);
+  const info = {
+    ...(parsed.success ? parsed.data : defaultDisplay),
+    publicFeed,
+    ...(legacyOff ? { legacyRedirects: false } : {}),
+    ...(similarPapers ? { similarPapers: true } : {}),
+    ...(semanticSearch
+      ? { semanticSearch: true }
+      : { semanticSearch: undefined }),
+  };
+  if (info.semanticSearch === undefined) delete info.semanticSearch;
+  cached = {
+    raw,
+    publicFeed,
+    legacyOff,
+    embeddingsRaw,
+    runtime,
+    localDev,
+    info,
+  };
   return info;
 }
 const publicUnread = z.never();

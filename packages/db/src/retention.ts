@@ -46,7 +46,8 @@ const count = (table: string) =>
 // Count affected children and feed days, with room for ordinary indexes and
 // FTS segment writes. Re-evaluate the bound inside the deletion transaction.
 const cost = `36 + 3*${count("paper_ids")} + 4*${count("paper_links")}
-  + 2*${count("summaries")} + 2*${count("feed_items")}`;
+  + 2*${count("summaries")} + 2*${count("feed_items")}
+  + 2*${count("paper_embeddings")}`;
 
 export type RetentionCursor = { age: string; id: string };
 type RetentionRow = RetentionCursor & {

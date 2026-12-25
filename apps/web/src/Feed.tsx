@@ -100,6 +100,9 @@ function PaperPage({
       timezone={instance.timezone}
       topics={instance.topics}
       keywordOnly={instance.keywordOnly}
+      semanticSearch={Boolean(
+        instance.similarPapers ?? instance.semanticSearch,
+      )}
     />
   );
 }
@@ -407,6 +410,7 @@ function ReadingWorkspace({
           everyDay={!isPublic}
           day={feed.day}
           topVenues={instance.topVenues}
+          semanticSearch={!isPublic && Boolean(instance.semanticSearch)}
         />
       }
     />
@@ -553,6 +557,10 @@ function ReadingWorkspace({
         language={instance.language}
         timezone={instance.timezone}
         keywordOnly={keywordOnly}
+        semanticSearch={
+          !isPublic &&
+          Boolean(instance.similarPapers ?? instance.semanticSearch)
+        }
         topics={topics}
         fullHref={`${base}/papers/${encodeURIComponent(shownRecord.paperId)}?${new URLSearchParams({ day: feed.day, source: shownRecord.source })}`}
         close={closeReader}

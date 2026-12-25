@@ -89,7 +89,11 @@ export function AppShell({
   );
   const pageSearch =
     isPublic || dayPage ? null : (
-      <SearchPapers everyDay topVenues={instance.topVenues} />
+      <SearchPapers
+        everyDay
+        topVenues={instance.topVenues}
+        semanticSearch={Boolean(instance.semanticSearch)}
+      />
     );
   useLayoutEffect(() => {
     if (!phone) return;

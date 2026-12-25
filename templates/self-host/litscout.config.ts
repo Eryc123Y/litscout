@@ -56,4 +56,15 @@ export default defineConfig({
     digestsDir: "LitScout/Digests",
     digestTemplate: "./vault-digest-template.md",
   },
+  // Optional scientific embedding layer (SPECTER3 / OpenAI-compatible /v1/embeddings).
+  // Strictly disabled by default; keyword matching and LLM triage remain unchanged.
+  // embeddings: {
+  //   enabled: true,
+  //   baseUrl: "http://127.0.0.1:8080/v1",
+  //   model: "allenai/specter3-small",
+  //   dimensions: 256,
+  //   quantization: "float32",
+  //   semanticRecall: { enabled: false },
+  //   tasteRanking: { enabled: false },
+  // },
 });

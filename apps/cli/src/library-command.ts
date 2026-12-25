@@ -17,6 +17,7 @@ import {
 import { flowOptions } from "./flow-options";
 import { checkLink } from "./link-check";
 import { zoteroImportCommand, zoteroOptions } from "./zotero-import";
+import { semanticSearchCommand } from "./embeddings-command";
 
 async function libraryRequester(deps: SetupDeps, config: LitScoutConfig) {
   const base = (await endpointConfig(config, deps.dir)).config.instance
@@ -63,7 +64,13 @@ export function libraryOptions(args: readonly string[]) {
   try {
     opts = flowOptions(
       rest,
-      command === "save" ? ["dry-run"] : command === "links" ? ["limit"] : [],
+      command === "save"
+        ? ["dry-run"]
+        : command === "links"
+          ? ["limit"]
+          : command === "search"
+            ? ["semantic", "limit", "library-only"]
+            : [],
     );
   } catch (e) {
     throw new UsageError((e as Error).message);
@@ -78,11 +85,33 @@ export function libraryOptions(args: readonly string[]) {
         dry_run: opts.values["dry-run"] === "true",
       }),
     } as const;
-  if (command === "search")
+  if (command === "search") {
+    const semantic = opts.values.semantic === "true";
+    const libraryOnly = opts.values["library-only"] === "true";
+    if (!semantic && (opts.values.limit !== undefined || libraryOnly)) {
+      throw new UsageError(
+        "Use search <query> or search --semantic <query> [--limit N] [--library-only]",
+      );
+    }
+    const limit = semantic
+      ? z.coerce
+          .number()
+          .int()
+          .min(1)
+          .max(30)
+          .default(12)
+          .parse(opts.values.limit ?? "12")
+      : libraryQuery.parse({}).limit;
     return {
       command,
-      query: libraryQuery.required({ q: true }).parse({ q: query }).q,
+      semantic,
+      limit,
+      libraryOnly,
+      query: semantic
+        ? z.string().trim().min(3).max(500).parse(query)
+        : libraryQuery.required({ q: true }).parse({ q: query }).q,
     } as const;
+  }
   if (command !== "links" || query)
     throw new UsageError("Use links check [--limit N]");
   return { command, limit: linkLimit.parse(opts.values.limit) } as const;
@@ -111,6 +140,14 @@ export async function libraryCommand(
     };
   }
   if (options.command === "search") {
+    if (options.semantic) {
+      return semanticSearchCommand(
+        options.query,
+        { limit: options.limit, libraryOnly: options.libraryOnly },
+        deps,
+        config,
+      );
+    }
     const q = new URLSearchParams({ q: options.query });
     const limit = libraryQuery.parse({}).limit;
     const items: LibraryPage["items"] = [];

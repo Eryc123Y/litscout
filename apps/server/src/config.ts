@@ -16,6 +16,7 @@ const secretNames = [
   "OPENALEX_API_KEY",
   "CORE_API_KEY",
   "UNPAYWALL_EMAIL",
+  "EMBEDDINGS_API_KEY",
 ] as const;
 /** Switches meant for local tests only; never part of a running server. */
 const developmentOnly = ["LOCAL_DEV", "PUBLIC_RATE_LIMIT", "BACKUP_COOLDOWN"];

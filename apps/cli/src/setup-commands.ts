@@ -38,6 +38,12 @@ import { operationalReason } from "./operational-errors";
 import type { BudgetReconciliation } from "./budget-reconcile";
 import { cutoverCheck, cutoverOptions } from "./cutover-command";
 import { tasteCommand, tasteOptions } from "./taste-command";
+import {
+  embeddingsCommand,
+  embeddingsOptions,
+  similarCommand,
+  similarOptions,
+} from "./embeddings-command";
 export type { SetupDeps } from "./command-types";
 function noOptions(
   command: string,
@@ -117,6 +123,10 @@ export function parseCommand(input: readonly string[]) {
       return backupOptions(rest);
     case "taste":
       return tasteOptions(rest);
+    case "embeddings":
+      return embeddingsOptions(rest);
+    case "similar":
+      return similarOptions(rest);
   }
   if (explicit) throw new UsageError("This command does not use --config");
   const help = rest.includes("--help") || rest.includes("-h");
@@ -257,6 +267,22 @@ async function dispatch(
     onResolved(path.resolve(deps.cwd, "litscout.config.ts"));
     return result;
   }
+  if (command === "embeddings") {
+    embeddingsOptions(rest);
+    const loaded = await commandConfig(deps, explicit);
+    onResolved(loaded.file);
+    return embeddingsCommand(
+      rest,
+      { ...deps, configDir: path.dirname(loaded.file) },
+      loaded.config,
+    );
+  }
+  if (command === "similar") {
+    similarOptions(rest);
+    const loaded = await commandConfig(deps, explicit);
+    onResolved(loaded.file);
+    return similarCommand(rest, deps, loaded.config);
+  }
   if (command === "taste") {
     const offlineReflect = rest[0] === "reflect" && rest.includes("--dataset");
     if (rest[0] === "eval" || offlineReflect) {
@@ -299,7 +325,8 @@ async function dispatch(
       "Cutover: cutover check [--reports-dir DIR] [--backup FILE] [--accept-overlap], shadow report (--old-digest FILE | --old-digests DIR) [--old-completed-at ISO] [--new-day DAY] [--client NAME], sidecar cutover|rollback, vault enable-writes --digests-dir PATH [--dry-run] [--adopt].",
       "Trends: trends [--topic T] [--month YYYY-MM], trends refresh [--month YYYY-MM], trends backfill.",
       "Daily recovery: day reopen <day> [--dry-run] [--yes].",
-      "Taste & eval: taste export --days N --out FILE, taste eval --dataset FILE [--out FILE], taste reflect --days N [--dataset FILE] [--out FILE].",
+      "Taste & eval: taste export --days N --out FILE, taste eval --dataset FILE [--embeddings FILE] [--out FILE], taste reflect --days N [--dataset FILE] [--out FILE].",
+      "Embeddings (opt-in): embeddings status, embeddings backfill [--day DAY] [--limit N] [--library-only] [--dry-run], search --semantic <query> [--limit N] [--library-only], similar <paper_id> [--limit N] [--library-only].",
       "Setup: init, doctor [--live], sidecar shadow|restore|old-prompt, token create [--dry-run], token list|revoke; deploy [--name NAME] [--dry-run] [--allow-over-budget] [--skip-keys | --keys-from-env]. All commands accept --json.",
     );
   return {

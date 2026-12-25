@@ -10,7 +10,7 @@ import { runCommand } from "../src/setup-commands";
 const migrationsDir = path.resolve("packages/db/migrations");
 const day = "2026-11-18";
 const name = "0017_write_cost.sql";
-// Each of 0018–0028 adds 12 bookkeeping writes to its fixed allowance
+// Each of 0018 to 0029 adds 12 bookkeeping writes to its fixed allowance
 // when the fixture's cf response has no write metadata.
 const budgetMigrationsCharge =
   3 * (12 + 12) +
@@ -21,6 +21,7 @@ const budgetMigrationsCharge =
   (4 + 12) +
   (4 + 12) +
   (2 + 12) +
+  (12 + 12) +
   (12 + 12);
 const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => {

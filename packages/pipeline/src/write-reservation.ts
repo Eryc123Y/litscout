@@ -3,6 +3,10 @@ import { vaultWriteReservation } from "./vault-contracts";
 import { trendsBatchSize, trendsUploadPath } from "./trends-contracts";
 import { mirrorFolderCap, mirrorPath } from "./alphaxiv-contracts";
 import { dailyRunPath, dailyRunReservation } from "./health-contracts";
+import {
+  embeddingsBatchMax,
+  embeddingsIngestPath,
+} from "./embedding-contracts";
 /** Headroom above local SQLite/Miniflare measurements, not a billing estimate. */
 export function paperReservation(value: unknown) {
   const paper =
@@ -43,6 +47,8 @@ export function writeReservation(path: string, body: unknown, fallback = 0) {
       2
     );
   if (path === "/ingest/links") return 3 * Math.min(20, count("checks"));
+  if (path === embeddingsIngestPath)
+    return 3 * Math.min(embeddingsBatchMax, count("embeddings")) + 2;
   if (path === mirrorPath && Array.isArray(value.items))
     return value.items.reduce<number>(
       (total, item) =>

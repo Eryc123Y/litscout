@@ -73,6 +73,7 @@ export function requiredScope(method: string, path: string): TokenScope {
   )
     return "ingest";
   if (["GET", "HEAD"].includes(method)) return "read";
+  if (method === "POST" && path === "/api/v1/search/semantic") return "read";
   return path.startsWith("/api/v1/ingest/") ||
     (method === "PUT" && path.startsWith("/api/v1/digests/"))
     ? "ingest"
