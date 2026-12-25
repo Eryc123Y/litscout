@@ -70,6 +70,7 @@ describe("normalizeLegacyPaperId", () => {
       "url:javascript:alert(1)",
       "url:data:text/html,hi",
       "url:ftp://files.example/paper.pdf",
+      "url:https://example.org/../admin",
       "../admin",
       "a/./b",
     ])
@@ -207,6 +208,10 @@ describe("resolveLegacyHash", () => {
     [
       "#stream=venues&week=2026-11-09&paper=DOI%3A10.1109%2FTVCG.2026.3747406",
       "/public/papers/doi%3A10.1109%2Ftvcg.2026.3747406",
+    ],
+    [
+      "#stream=venues&week=2026-11-09&paper=url%3Ahttps%3A%2F%2Fexample.org%2F..%2Fadmin",
+      "/public/days?before=2026-11-16",
     ],
     // Explicit arXiv stream or unknown stream slug.
     ["#stream=arxiv&day=2026-11-17", "/public/days/2026-11-17"],

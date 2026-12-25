@@ -119,7 +119,8 @@ export const configSchema = z.strictObject({
     }))
     .superRefine((instance, ctx) => {
       if (!instance.redirectHosts.length) return;
-      if (!instance.webUrl) {
+      const httpsWebUrl = httpsBrowserOrigin(instance.webUrl);
+      if (!httpsWebUrl) {
         ctx.addIssue({
           code: "custom",
           path: ["redirectHosts"],
@@ -128,7 +129,7 @@ export const configSchema = z.strictObject({
         });
         return;
       }
-      const webHost = new URL(instance.webUrl).hostname.toLowerCase();
+      const webHost = new URL(httpsWebUrl).hostname.toLowerCase();
       if (instance.redirectHosts.includes(webHost))
         ctx.addIssue({
           code: "custom",

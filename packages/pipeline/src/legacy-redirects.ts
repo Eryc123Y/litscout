@@ -121,7 +121,11 @@ export function normalizeLegacyPaperId(
       return arxiv && !hasDotTraversal(arxiv) ? arxiv : null;
     }
     if (scheme === "url")
-      return /^https?:\/\/\S+$/i.test(rest) ? `url:${rest}` : null;
+      return /^https?:\/\/\S+$/i.test(rest) &&
+        URL.canParse(rest) &&
+        !hasDotTraversal(rest)
+        ? `url:${rest}`
+        : null;
     return hasDotTraversal(rest) ? null : `${scheme}:${rest}`;
   }
 

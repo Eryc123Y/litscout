@@ -125,6 +125,16 @@ it("serves the reader instead of the JSON mode when the feed is private or query
       )
     ).status,
   ).toBe(404);
+  // Standalone LEGACY_REDIRECTS="false" also propagates to /api/v1/instance.
+  const disabledInstance = await app.request(
+    "/api/v1/instance",
+    {},
+    { ...env, LEGACY_REDIRECTS: "false" },
+  );
+  expect(await disabledInstance.json()).toMatchObject({
+    success: true,
+    data: { legacyRedirects: false },
+  });
 });
 
 it("redirects opt-in retired browser hostnames before private auth without touching /health or /api/v1", async () => {

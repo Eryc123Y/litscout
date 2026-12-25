@@ -281,6 +281,15 @@ it("validates opt-in redirectHosts and legacyRedirects settings", () => {
   expect(() =>
     defineConfig({
       instance: {
+        webUrl: "http://reader.example",
+        redirectHosts: ["staging.reader.example"],
+      },
+    }),
+  ).toThrow(/requires an HTTPS instance\.webUrl/);
+
+  expect(() =>
+    defineConfig({
+      instance: {
         webUrl: "https://reader.example",
         redirectHosts: ["READER.example"],
       },
