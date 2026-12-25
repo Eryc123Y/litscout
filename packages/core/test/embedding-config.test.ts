@@ -23,7 +23,9 @@ describe("embeddings config schema", () => {
       "http://127.0.0.1:8080/v1",
       "http://localhost:8080/v1",
       "http://[::1]:8080/v1",
+      "https://127.0.0.1:8443/v1",
       "https://embeddings.example.com/v1",
+      "https://embed.tailnet.ts.net/v1",
     ]) {
       const cfg = defineConfig({
         embeddings: {
@@ -56,14 +58,27 @@ describe("embeddings config schema", () => {
       /baseUrl is required/,
     );
 
-    expect(() =>
-      validateConfig({
-        embeddings: {
-          enabled: true,
-          baseUrl: "http://remote.example.com/v1",
-        },
-      }),
-    ).toThrow(/loopback/);
+    for (const unsafeUrl of [
+      "http://remote.example.com/v1",
+      "https://169.254.169.254/v1",
+      "https://10.0.0.1/v1",
+      "https://192.168.1.1/v1",
+      "https://[fd00::1]/v1",
+      "https://0.0.0.0/v1",
+      "https://embed.internal/v1",
+      "https://sidecar.local/v1",
+    ]) {
+      expect(
+        () =>
+          validateConfig({
+            embeddings: {
+              enabled: true,
+              baseUrl: unsafeUrl,
+            },
+          }),
+        unsafeUrl,
+      ).toThrow(/loopback|public HTTPS/);
+    }
 
     expect(() =>
       validateConfig({

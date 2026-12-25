@@ -338,5 +338,186 @@ describe("Worker embeddings API and opt-in MCP tools", () => {
     expect(["pap_v1", "pap_v2"]).toContain(
       JSON.parse(mcpSearch.content[0]!.text).result.items[0].paperId,
     );
+
+    // 8. Validation and multi-model edge cases (R1-P1-3):
+    // POST with dims > vector.length returns HTTP 400 (never unhandled RangeError 500).
+    const badDimsRes = await app.fetch(
+      new Request("https://litscout.example/api/v1/search/semantic", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${readToken}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ vector: Array(32).fill(0.1), dims: 64 }),
+      }),
+      enabledEnv,
+    );
+    expect(badDimsRes.status).toBe(400);
+
+    // Multi-model POST & similar overrides do not mix Worker default 64 dims into a 32-dim model.
+    const altProvider = new DeterministicMockEmbeddingProvider({
+      model: "alt/compact-32",
+      dimensions: 32,
+    });
+    const [altV1, altV2] = await altProvider.embedDocuments([
+      "Binocular Stereo Epipolar Depth",
+      "Multi-View Stereo Disparity Volume",
+    ]);
+    await app.fetch(
+      new Request("https://litscout.example/api/v1/ingest/embeddings", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${ingestToken}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          embeddings: [
+            {
+              paperId: "pap_v1",
+              modelId: "alt/compact-32",
+              dims: 32,
+              quantType: "float32",
+              vectorBase64: base64Encode(encodeVector(altV1!, "float32")),
+              textHash: "b".repeat(64),
+            },
+            {
+              paperId: "pap_v2",
+              modelId: "alt/compact-32",
+              dims: 32,
+              quantType: "float32",
+              vectorBase64: base64Encode(encodeVector(altV2!, "float32")),
+              textHash: "c".repeat(64),
+            },
+          ],
+        }),
+      }),
+      enabledEnv,
+    );
+    const altPostRes = await app.fetch(
+      new Request("https://litscout.example/api/v1/search/semantic", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${readToken}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          vector: Array.from(altV1!),
+          modelId: "alt/compact-32",
+          limit: 2,
+        }),
+      }),
+      enabledEnv,
+    );
+    expect(altPostRes.status).toBe(200);
+    expect(
+      ((await altPostRes.json()) as { data: { dims: number; modelId: string } })
+        .data,
+    ).toMatchObject({ modelId: "alt/compact-32", dims: 32 });
+
+    const altSimRes = await app.fetch(
+      new Request(
+        "https://litscout.example/api/v1/papers/pap_v1/similar?modelId=alt/compact-32",
+        { headers: { authorization: `Bearer ${readToken}` } },
+      ),
+      enabledEnv,
+    );
+    expect(altSimRes.status).toBe(200);
+    expect(
+      (
+        (await altSimRes.json()) as {
+          data: { dims: number; items: { paperId: string }[] };
+        }
+      ).data,
+    ).toMatchObject({ dims: 32, items: [{ paperId: "pap_v2" }] });
+
+    // GET /search/semantic rejects incompatible modelId or dims > provider.dimensions with HTTP 400.
+    const mismatchRes = await app.fetch(
+      new Request(
+        "https://litscout.example/api/v1/search/semantic?q=stereo+depth&modelId=alt/compact-32",
+        { headers: { authorization: `Bearer ${readToken}` } },
+      ),
+      enabledEnv,
+    );
+    expect(mismatchRes.status).toBe(400);
+
+    // D1 error inside GET /search/semantic propagates as HTTP 500 instead of masking as HTTP 200 degraded.
+    const brokenDbEnv = {
+      ...enabledEnv,
+      DB: {
+        ...d1,
+        prepare: () => {
+          throw new Error("D1_ERROR: simulated failure");
+        },
+      } as unknown as D1Database,
+    };
+    const dbErrRes = await app.fetch(
+      new Request(
+        "https://litscout.example/api/v1/search/semantic?q=stereo+depth",
+        { headers: { authorization: `Bearer ${readToken}` } },
+      ),
+      brokenDbEnv,
+    );
+    expect(dbErrRes.status).toBe(500);
+
+    // 9. Cloudflare edge Worker with loopback sidecar (R1-P1-2):
+    // hides unreachable semanticSearch/semantic_search while keeping similarPapers/find_similar_papers active.
+    const edgeLoopbackEnv = {
+      ...enabledEnv,
+      LOCAL_DEV: undefined,
+      LITSCOUT_RUNTIME: undefined,
+    };
+    const edgeInst = (await (
+      await app.fetch(
+        new Request("https://litscout.example/api/v1/instance", {
+          headers: { authorization: `Bearer ${readToken}` },
+        }),
+        edgeLoopbackEnv,
+      )
+    ).json()) as {
+      data: { similarPapers?: boolean; semanticSearch?: boolean };
+    };
+    expect(edgeInst.data.similarPapers).toBe(true);
+    expect(edgeInst.data.semanticSearch).toBeUndefined();
+
+    const edgeStatus = (await (
+      await app.fetch(
+        new Request("https://litscout.example/api/v1/embeddings/status", {
+          headers: { authorization: `Bearer ${readToken}` },
+        }),
+        edgeLoopbackEnv,
+      )
+    ).json()) as { data: { enabled: boolean; querySearchEnabled: boolean } };
+    expect(edgeStatus.data).toMatchObject({
+      enabled: true,
+      querySearchEnabled: false,
+    });
+
+    const edgeGetSearch = await app.fetch(
+      new Request(
+        "https://litscout.example/api/v1/search/semantic?q=stereo+depth",
+        { headers: { authorization: `Bearer ${readToken}` } },
+      ),
+      edgeLoopbackEnv,
+    );
+    expect(edgeGetSearch.status).toBe(503);
+
+    const edgeSim = await app.fetch(
+      new Request("https://litscout.example/api/v1/papers/pap_v1/similar", {
+        headers: { authorization: `Bearer ${readToken}` },
+      }),
+      edgeLoopbackEnv,
+    );
+    expect(edgeSim.status).toBe(200);
+
+    const edgeMcpNames: string[] = [];
+    registerLibraryTools(
+      {
+        registerTool: (name: string) => edgeMcpNames.push(name),
+      } as unknown as Parameters<typeof registerLibraryTools>[0],
+      edgeLoopbackEnv,
+      { read: true, write: false, identity: "test" },
+    );
+    expect(edgeMcpNames).toContain("find_similar_papers");
+    expect(edgeMcpNames).not.toContain("semantic_search");
   });
 });

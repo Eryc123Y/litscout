@@ -173,35 +173,68 @@ async function apiRequester(deps: SetupDeps, config: LitScoutConfig) {
   };
 }
 
-/** Run `litscout embeddings status` or `litscout embeddings backfill`. */
-export async function embeddingsCommand(
-  args: readonly string[],
+async function runEmbeddingsStatus(
   deps: FlowDeps,
-  config: LitScoutConfig,
+  resolved: LitScoutConfig,
 ): Promise<CommandResult> {
-  const options = embeddingsOptions(args);
-  const resolved = (await endpointConfig(config, deps.dir)).config;
+  const request = await apiRequester(deps, resolved);
+  const remote = embeddingsStatusSchema.parse(
+    await request(embeddingsStatusPath),
+  );
+  const provider = cliEmbeddingProvider(deps, resolved);
+  const providerHealth = provider ? await provider.healthCheck() : null;
+  return {
+    data: {
+      localEnabled: resolved.embeddings.enabled,
+      localModel: resolved.embeddings.model,
+      localDimensions: resolved.embeddings.dimensions,
+      localQuantization: resolved.embeddings.quantization,
+      provider: providerHealth,
+      remote,
+    },
+  };
+}
 
-  if (options.action === "status") {
-    const request = await apiRequester(deps, resolved);
-    const remote = embeddingsStatusSchema.parse(
-      await request(embeddingsStatusPath),
+async function collectPendingEmbeddings(
+  api: FeedApi,
+  model: string,
+  dims: number,
+  quantType: string,
+  options: Extract<EmbeddingsCliOptions, { action: "backfill" }>,
+) {
+  const pending: {
+    paperId: string;
+    title: string;
+    abstract: string | null;
+  }[] = [];
+  let cursor: string | null = null;
+  while (pending.length < options.limit) {
+    const remaining = options.limit - pending.length;
+    const params = new URLSearchParams({
+      modelId: model,
+      dims: String(dims),
+      quantType,
+      limit: String(Math.min(100, remaining)),
+    });
+    if (options.day) params.set("day", options.day);
+    if (options.libraryOnly) params.set("libraryOnly", "true");
+    if (cursor) params.set("after", cursor);
+
+    const page = embeddingsMissingResponseSchema.parse(
+      await api.get(`${embeddingsMissingPath}?${params}`),
     );
-    const provider = cliEmbeddingProvider(deps, resolved);
-    const providerHealth = provider ? await provider.healthCheck() : null;
-    return {
-      data: {
-        localEnabled: resolved.embeddings.enabled,
-        localModel: resolved.embeddings.model,
-        localDimensions: resolved.embeddings.dimensions,
-        localQuantization: resolved.embeddings.quantization,
-        provider: providerHealth,
-        remote,
-      },
-    };
+    pending.push(...page.items);
+    if (!page.nextCursor) break;
+    cursor = page.nextCursor;
   }
+  return pending;
+}
 
-  // backfill
+async function runEmbeddingsBackfill(
+  options: Extract<EmbeddingsCliOptions, { action: "backfill" }>,
+  deps: FlowDeps,
+  resolved: LitScoutConfig,
+): Promise<CommandResult> {
   if (!resolved.embeddings.enabled) {
     return {
       data: {
@@ -219,34 +252,13 @@ export async function embeddingsCommand(
     );
   }
   const api = await flowApi(deps, resolved);
-
-  // 1. Collect up to `options.limit` missing or stale papers via keyset pagination.
-  const pending: {
-    paperId: string;
-    title: string;
-    abstract: string | null;
-  }[] = [];
-  let cursor: string | null = null;
-  while (pending.length < options.limit) {
-    const remaining = options.limit - pending.length;
-    const params = new URLSearchParams({
-      modelId: provider.model,
-      dims: String(provider.dimensions),
-      quantType: provider.quantization,
-      limit: String(Math.min(100, remaining)),
-    });
-    if (options.day) params.set("day", options.day);
-    if (options.libraryOnly) params.set("libraryOnly", "true");
-    if (cursor) params.set("after", cursor);
-
-    const page = embeddingsMissingResponseSchema.parse(
-      await api.get(`${embeddingsMissingPath}?${params}`),
-    );
-    pending.push(...page.items);
-    if (!page.nextCursor) break;
-    cursor = page.nextCursor;
-  }
-
+  const pending = await collectPendingEmbeddings(
+    api,
+    provider.model,
+    provider.dimensions,
+    provider.quantization,
+    options,
+  );
   if (options.dryRun || pending.length === 0) {
     return {
       data: {
@@ -260,7 +272,6 @@ export async function embeddingsCommand(
     };
   }
 
-  // 2. Embed and upload in bounded batches; degrade gracefully on provider failure.
   const uploadSize = Math.min(
     resolved.embeddings.batchSize,
     embeddingsBatchMax,
@@ -331,6 +342,19 @@ export async function embeddingsCommand(
   };
 }
 
+/** Run `litscout embeddings status` or `litscout embeddings backfill`. */
+export async function embeddingsCommand(
+  args: readonly string[],
+  deps: FlowDeps,
+  config: LitScoutConfig,
+): Promise<CommandResult> {
+  const options = embeddingsOptions(args);
+  const resolved = (await endpointConfig(config, deps.dir)).config;
+  return options.action === "status"
+    ? runEmbeddingsStatus(deps, resolved)
+    : runEmbeddingsBackfill(options, deps, resolved);
+}
+
 /** Run `litscout search --semantic <query>` by embedding locally and posting the vector. */
 export async function semanticSearchCommand(
   query: string,
@@ -384,6 +408,114 @@ export async function similarCommand(
   return { data, empty: data.items.length === 0 };
 }
 
+const dayStatePageSchema = z.object({
+  items: z.array(
+    z.object({
+      paperId: z.string(),
+      libraryStatus: z.string().nullable().optional(),
+      rating: z.string().nullable().optional(),
+      skippedAt: z.string().nullable().optional(),
+    }),
+  ),
+  nextCursor: z.string().nullable().optional(),
+});
+
+async function loadAllDayStates(api: FeedApi, pastDay: string) {
+  const byPaper = new Map<
+    string,
+    z.output<typeof dayStatePageSchema>["items"][number]
+  >();
+  let after: string | undefined;
+  for (let pageIndex = 0; pageIndex < 20; pageIndex++) {
+    const route = after
+      ? `/state?day=${pastDay}&limit=100&after=${encodeURIComponent(after)}`
+      : `/state?day=${pastDay}&limit=100`;
+    const parsed = dayStatePageSchema.safeParse(
+      await api.get(route).catch(() => null),
+    );
+    if (!parsed.success) break;
+    for (const item of parsed.data.items) byPaper.set(item.paperId, item);
+    if (!parsed.data.nextCursor) break;
+    after = parsed.data.nextCursor;
+  }
+  return byPaper;
+}
+
+async function loadJudgedTasteHistory(
+  api: FeedApi,
+  day: string,
+  lookbackDays: number,
+  textsToEmbed: Map<string, string>,
+): Promise<EvalDayRecord[]> {
+  const fromDay = shiftDay(day, -lookbackDays);
+  const dayRows = z
+    .array(z.object({ day: z.string(), status: z.string() }))
+    .parse(await api.get("/feed/days?limit=60"));
+  const pastDays = dayRows
+    .filter(
+      (d) =>
+        d.day >= fromDay &&
+        d.day < day &&
+        !["pending", "empty"].includes(d.status),
+    )
+    .map((d) => d.day)
+    .sort()
+    .slice(-14);
+
+  const historyRecords: EvalDayRecord[] = [];
+  for (const pastDay of pastDays) {
+    const [feed, stateByPaper] = await Promise.all([
+      loadFullFeed(api, pastDay).catch(() => null),
+      loadAllDayStates(api, pastDay),
+    ]);
+    if (!feed) continue;
+    const labels: EvalLabel[] = [];
+    for (const item of feed.items) {
+      const st = stateByPaper.get(item.paperId);
+      const rel: 0 | 1 | 2 =
+        st?.libraryStatus === "to_read" ||
+        st?.libraryStatus === "reading" ||
+        st?.libraryStatus === "read" ||
+        st?.rating === "up"
+          ? 2
+          : st?.libraryStatus === "saved"
+            ? 1
+            : 0;
+      const skipped = Boolean(st?.skippedAt) || st?.rating === "down";
+      const judged = rel >= 1 || skipped;
+      if (judged) {
+        textsToEmbed.set(
+          item.paperId,
+          normalizePaperText(item.title, item.abstract),
+        );
+      }
+      labels.push({
+        paperId: item.paperId,
+        relevance: rel,
+        skipped,
+        judged,
+        labelSource: judged ? "human" : "unknown",
+        rescuedFromTier3: false,
+        skippedFromTier1: false,
+      });
+    }
+    historyRecords.push(
+      evalDayRecordSchema.parse({
+        day: pastDay,
+        candidates: feed.items.map((item, rankSort) => ({
+          paperId: item.paperId,
+          title: item.title,
+          abstract: item.abstract ?? null,
+          topics: item.topics,
+          rankSort,
+        })),
+        labels,
+      }),
+    );
+  }
+  return historyRecords;
+}
+
 /**
  * Compute opt-in Stage 2 semantic taste pre-ranking scores for today's digest
  * candidates. Degrades cleanly to `undefined` on any provider or network error.
@@ -405,97 +537,17 @@ export async function computeSemanticTasteSignals(
   if (!provider) return undefined;
 
   try {
-    // 1. Load past judged days within lookback window (`history.day < day`).
-    const fromDay = shiftDay(day, -config.digest.ratingsLookbackDays);
-    const dayRows = z
-      .array(z.object({ day: z.string(), status: z.string() }))
-      .parse(await api.get("/feed/days?limit=60"));
-    const pastDays = dayRows
-      .filter(
-        (d) =>
-          d.day >= fromDay &&
-          d.day < day &&
-          !["pending", "empty"].includes(d.status),
-      )
-      .map((d) => d.day)
-      .sort()
-      .slice(-14);
-
-    const historyRecords: EvalDayRecord[] = [];
     const textsToEmbed = new Map<string, string>();
     for (const c of candidates) {
       textsToEmbed.set(c.paperId, normalizePaperText(c.title, c.abstract));
     }
+    const historyRecords = await loadJudgedTasteHistory(
+      api,
+      day,
+      config.digest.ratingsLookbackDays,
+      textsToEmbed,
+    );
 
-    for (const pastDay of pastDays) {
-      const [feed, statePage] = await Promise.all([
-        loadFullFeed(api, pastDay).catch(() => null),
-        api
-          .get(`/state?day=${pastDay}&limit=100`)
-          .then((r) =>
-            z
-              .object({
-                items: z.array(
-                  z.object({
-                    paperId: z.string(),
-                    libraryStatus: z.string().nullable().optional(),
-                    rating: z.string().nullable().optional(),
-                    skippedAt: z.string().nullable().optional(),
-                  }),
-                ),
-              })
-              .parse(r),
-          )
-          .catch(() => ({ items: [] })),
-      ]);
-      if (!feed) continue;
-      const stateByPaper = new Map(statePage.items.map((s) => [s.paperId, s]));
-      const labels: EvalLabel[] = [];
-      for (const item of feed.items) {
-        const st = stateByPaper.get(item.paperId);
-        const rel: 0 | 1 | 2 =
-          st?.libraryStatus === "to_read" ||
-          st?.libraryStatus === "reading" ||
-          st?.libraryStatus === "read" ||
-          st?.rating === "up"
-            ? 2
-            : st?.libraryStatus === "saved"
-              ? 1
-              : 0;
-        const skipped = Boolean(st?.skippedAt) || st?.rating === "down";
-        const judged = rel >= 1 || skipped;
-        if (judged) {
-          textsToEmbed.set(
-            item.paperId,
-            normalizePaperText(item.title, item.abstract),
-          );
-        }
-        labels.push({
-          paperId: item.paperId,
-          relevance: rel,
-          skipped,
-          judged,
-          labelSource: judged ? "human" : "unknown",
-          rescuedFromTier3: false,
-          skippedFromTier1: false,
-        });
-      }
-      historyRecords.push(
-        evalDayRecordSchema.parse({
-          day: pastDay,
-          candidates: feed.items.map((item, rankSort) => ({
-            paperId: item.paperId,
-            title: item.title,
-            abstract: item.abstract ?? null,
-            topics: item.topics,
-            rankSort,
-          })),
-          labels,
-        }),
-      );
-    }
-
-    // 2. Embed candidates, judged history papers, and topic prototypes.
     const entries = [...textsToEmbed.entries()];
     const vectors = await provider.embedDocuments(entries.map(([, t]) => t));
     const embeddingMap = new Map<string, Float32Array>();

@@ -59,6 +59,8 @@ export const embeddingsMissingResponseSchema = z.object({
 
 export const embeddingsStatusSchema = z.object({
   enabled: z.boolean(),
+  /** True when this Worker runtime can reach the configured embedding endpoint for live queries. */
+  querySearchEnabled: z.boolean().optional(),
   model: z.string().nullable(),
   dimensions: z.number().int().nullable(),
   quantization: embeddingQuantizationSchema.nullable(),
@@ -87,16 +89,21 @@ export const semanticSearchQuerySchema = z.object({
 });
 
 /** POST body for semantic search with a caller-encoded query vector. */
-export const semanticSearchVectorInputSchema = z.strictObject({
-  vector: z.array(z.number().finite()).min(16).max(4096),
-  limit: z.number().int().min(1).max(30).default(12),
-  kind: venueKindQuery.optional(),
-  top: z.boolean().optional(),
-  libraryOnly: z.boolean().optional(),
-  modelId: embeddingModelSchema.optional(),
-  dims: z.number().int().min(16).max(4096).optional(),
-  quantType: embeddingQuantizationSchema.optional(),
-});
+export const semanticSearchVectorInputSchema = z
+  .strictObject({
+    vector: z.array(z.number().finite()).min(16).max(4096),
+    limit: z.number().int().min(1).max(30).default(12),
+    kind: venueKindQuery.optional(),
+    top: z.boolean().optional(),
+    libraryOnly: z.boolean().optional(),
+    modelId: embeddingModelSchema.optional(),
+    dims: z.number().int().min(16).max(4096).optional(),
+    quantType: embeddingQuantizationSchema.optional(),
+  })
+  .refine((v) => v.dims === undefined || v.dims <= v.vector.length, {
+    path: ["dims"],
+    message: "dims cannot exceed vector length",
+  });
 
 export const similarPapersQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(30).default(10),

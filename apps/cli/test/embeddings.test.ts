@@ -27,6 +27,7 @@ import {
 import { parseCommand } from "../src/setup-commands";
 import { tasteCommand, tasteOptions } from "../src/taste-command";
 import { deploymentVars, webVars } from "../src/web-vars";
+import { sourceKeys } from "../src/source-keys";
 import type { FlowDeps } from "../src/flow-runtime";
 import { addCredential } from "../src/credentials-store";
 
@@ -128,22 +129,43 @@ describe("CLI embeddings commands, search --semantic, similar, and Gate 0 / Cand
       const disabledDeploy = await deploymentVars(disabled, dir);
       expect("EMBEDDINGS_CONFIG" in disabledDeploy).toBe(false);
 
-      const enabled = defineConfig({
+      const loopbackEnabled = defineConfig({
         embeddings: {
           enabled: true,
           baseUrl: "http://127.0.0.1:8080/v1",
           dimensions: 64,
         },
       });
-      expect(JSON.parse(webVars(enabled).INSTANCE_CONFIG).semanticSearch).toBe(
-        true,
-      );
-      const enabledDeploy = await deploymentVars(enabled, dir);
+      const loopbackInst = JSON.parse(webVars(loopbackEnabled).INSTANCE_CONFIG);
+      expect(loopbackInst.similarPapers).toBe(true);
+      expect(loopbackInst.semanticSearch).toBeUndefined();
+
+      const remoteEnabled = defineConfig({
+        embeddings: {
+          enabled: true,
+          baseUrl: "https://embeddings.example.com/v1",
+          apiKeyEnv: "CUSTOM_EMBED_API_KEY",
+          dimensions: 64,
+        },
+      });
+      const remoteInst = JSON.parse(webVars(remoteEnabled).INSTANCE_CONFIG);
+      expect(remoteInst.similarPapers).toBe(true);
+      expect(remoteInst.semanticSearch).toBe(true);
+      const enabledDeploy = await deploymentVars(remoteEnabled, dir);
       expect(JSON.parse(enabledDeploy.EMBEDDINGS_CONFIG!)).toMatchObject({
         enabled: true,
-        baseUrl: "http://127.0.0.1:8080/v1",
+        baseUrl: "https://embeddings.example.com/v1",
         dimensions: 64,
       });
+
+      // sourceKeys maps custom embeddings.apiKeyEnv to Worker secret EMBEDDINGS_API_KEY.
+      const keys = await sourceKeys({
+        sourceKeyMode: "env",
+        embeddingKeyEnv: remoteEnabled.embeddings.apiKeyEnv,
+        env: { CUSTOM_EMBED_API_KEY: " synthetic-embed-key " },
+        prompt: vi.fn(),
+      });
+      expect(keys).toEqual({ EMBEDDINGS_API_KEY: "synthetic-embed-key" });
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

@@ -72,6 +72,9 @@ export async function deployCommand(
       ...deps,
       workerName: name,
       sourceKeyMode: options.sourceKeyMode ?? deps.sourceKeyMode,
+      embeddingKeyEnv: config.embeddings.enabled
+        ? config.embeddings.apiKeyEnv
+        : undefined,
       workerVars: await deploymentVars(config, deps.cwd),
       publicUrl: config.instance.publicUrl,
       print: (text) => messages.push(text),

@@ -423,6 +423,25 @@ describe("hybridSemanticRecall, Gate 0 label hygiene, and Candidate D taste rank
       tier2.scores.get("pap_skip_d7")!,
     );
 
+    // Extreme valid regularization corner (linearMinLabeled: 10, l2Lambda: 100) stays finite and ordered.
+    const highReg = rankSemanticTaste(
+      days[7]!,
+      days.slice(0, 7),
+      embeddingMap,
+      {
+        linearMinLabeled: 10,
+        halfLifeDays: 30,
+        l2Lambda: 100,
+      },
+    );
+    expect(highReg.mode).toBe("linear");
+    for (const value of highReg.scores.values()) {
+      expect(Number.isFinite(value)).toBe(true);
+    }
+    expect(highReg.scores.get("pap_tr_d7")!).toBeGreaterThan(
+      highReg.scores.get("pap_skip_d7")!,
+    );
+
     // Strict zero-leakage check
     expect(() => rankSemanticTaste(days[0]!, [days[1]!], embeddingMap)).toThrow(
       /Zero-leakage violation/,

@@ -28,6 +28,7 @@ import {
   searchByEmbeddingVector,
 } from "@litscout/db/embeddings";
 import {
+  isWorkerEmbeddingProviderReachable,
   parseWorkerEmbeddingConfig,
   workerEmbeddingProvider,
 } from "./embeddings-api";
@@ -190,31 +191,46 @@ export function registerLibraryTools(
     );
   const embeddingCfg = parseWorkerEmbeddingConfig(env);
   if (read && embeddingCfg?.enabled) {
-    server.registerTool(
-      "semantic_search",
-      {
-        description:
-          "Search stored LitScout papers or the personal library using a natural-language research query via the configured scientific embedding provider. Set libraryOnly=true to restrict hits to saved library entries.",
-        inputSchema: semanticMcpSchemas.semantic_search,
-        annotations: { readOnlyHint: true, openWorldHint: false },
-      },
-      async ({ q, limit, libraryOnly, kind, top }) =>
-        run(async () => {
-          const provider = workerEmbeddingProvider(env);
-          if (!provider) {
-            return {
-              items: [],
-              modelId: null,
-              dims: null,
-              quantType: null,
-              scanned: 0,
-              degraded: true,
-              message: "Semantic search is disabled on this instance",
-            };
-          }
-          try {
-            const [queryVec] = await provider.embedQueries([q]);
-            return await searchByEmbeddingVector(env.DB!, queryVec!, {
+    if (isWorkerEmbeddingProviderReachable(env, embeddingCfg)) {
+      server.registerTool(
+        "semantic_search",
+        {
+          description:
+            "Search stored LitScout papers or the personal library using a natural-language research query via the configured scientific embedding provider. Set libraryOnly=true to restrict hits to saved library entries.",
+          inputSchema: semanticMcpSchemas.semantic_search,
+          annotations: { readOnlyHint: true, openWorldHint: false },
+        },
+        async ({ q, limit, libraryOnly, kind, top }) =>
+          run(async () => {
+            const provider = workerEmbeddingProvider(env);
+            if (!provider) {
+              return {
+                items: [],
+                modelId: null,
+                dims: null,
+                quantType: null,
+                scanned: 0,
+                degraded: true,
+                message: "Semantic search is disabled on this instance",
+              };
+            }
+            let queryVec: Float32Array;
+            try {
+              const [encoded] = await provider.embedQueries([q]);
+              queryVec = encoded!;
+            } catch {
+              return {
+                items: [],
+                modelId: provider.model,
+                dims: provider.dimensions,
+                quantType: provider.quantization,
+                scanned: 0,
+                degraded: true,
+                message:
+                  "Embedding provider unavailable; fall back to search_library",
+              };
+            }
+            return await searchByEmbeddingVector(env.DB!, queryVec, {
               modelId: provider.model,
               dims: provider.dimensions,
               quantType: provider.quantization,
@@ -224,20 +240,9 @@ export function registerLibraryTools(
               top,
               topVenues: instanceInfo(env).topVenues,
             });
-          } catch {
-            return {
-              items: [],
-              modelId: provider.model,
-              dims: provider.dimensions,
-              quantType: provider.quantization,
-              scanned: 0,
-              degraded: true,
-              message:
-                "Embedding provider unavailable; fall back to search_library",
-            };
-          }
-        }),
-    );
+          }),
+      );
+    }
     server.registerTool(
       "find_similar_papers",
       {

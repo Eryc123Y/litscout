@@ -1,5 +1,6 @@
 import path from "node:path";
 import {
+  isLoopbackEmbeddingUrl,
   toWorkerEmbeddingConfig,
   vaultTagLabel,
   type LitScoutConfig,
@@ -32,7 +33,11 @@ export function webVars(config: LitScoutConfig, topVenues: string[] = []) {
       ...(config.agent.mode === "none" ? { keywordOnly: true } : {}),
       ...(topVenues.length ? { topVenues } : {}),
       ...(!config.instance.legacyRedirects ? { legacyRedirects: false } : {}),
-      ...(config.embeddings.enabled ? { semanticSearch: true } : {}),
+      ...(config.embeddings.enabled ? { similarPapers: true } : {}),
+      ...(config.embeddings.enabled &&
+      !isLoopbackEmbeddingUrl(config.embeddings.baseUrl)
+        ? { semanticSearch: true }
+        : {}),
     }),
   };
 }

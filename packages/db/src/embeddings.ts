@@ -174,10 +174,12 @@ export async function listPapersNeedingEmbeddings(
     );
   }
   if (options.after) {
-    clauses.push("p.id > ?");
+    clauses.push("p.id < ?");
     params.push(options.after);
   }
 
+  // Scan newest ULIDs first so routine unfiltered backfills reach newly
+  // ingested papers on page 1 instead of traversing older embedded history.
   const { results } = await db
     .prepare(
       `SELECT p.id, p.title, p.abstract, e.text_hash AS stored_text_hash
@@ -188,7 +190,7 @@ export async function listPapersNeedingEmbeddings(
         AND e.dims = ?2
         AND e.quant_type = ?3
        WHERE ${clauses.join(" AND ")}
-       ORDER BY p.id ASC
+       ORDER BY p.id DESC
        LIMIT ?`,
     )
     .bind(...params, scanLimit + 1)
@@ -360,6 +362,11 @@ export async function readEmbeddingStats(
   };
 }
 
+/**
+ * Resolve the target `(modelId, dims, quantType)` space for vector search.
+ * When callers omit part of the tuple, pick the most populated compatible model
+ * whose stored dimensions do not exceed `queryDims` (avoiding Matryoshka overflow).
+ */
 async function resolveSearchModel(
   db: IngestDatabase,
   queryDims: number,
@@ -372,7 +379,7 @@ async function resolveSearchModel(
       quantType: filter.quantType,
     };
   }
-  const clauses = ["e.dims = ?"];
+  const clauses = [filter?.dims !== undefined ? "e.dims = ?" : "e.dims <= ?"];
   const params: (string | number)[] = [filter?.dims ?? queryDims];
   if (filter?.modelId) {
     clauses.push("e.model_id = ?");
@@ -513,13 +520,18 @@ export async function searchByEmbeddingVector(
     params.push(JSON.stringify(options.topVenues ?? []));
   }
 
+  // Prioritize saved library papers ahead of unstarred feed history so personal
+  // library items never age out of the bounded Worker CPU scan window (`maxScan`).
   const { results } = await db
     .prepare(
       `SELECT e.paper_id, e.vector
        FROM paper_embeddings e
        JOIN papers p ON p.id = e.paper_id
        WHERE ${clauses.join(" AND ")}
-       ORDER BY p.created_at DESC, e.paper_id DESC
+       ORDER BY
+         EXISTS(SELECT 1 FROM library_items l WHERE l.paper_id=p.id AND l.user_id='u_owner' AND l.deleted_at IS NULL) DESC,
+         p.created_at DESC,
+         e.paper_id DESC
        LIMIT ?`,
     )
     .bind(...params, maxScan)

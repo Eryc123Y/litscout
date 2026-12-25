@@ -47,7 +47,13 @@ embeddings: {
 }
 ```
 
-For remote Worker / own-server deployments using bearer authentication with an HTTPS embedding server, store the token as the Worker secret `EMBEDDINGS_API_KEY` (mode-600 secrets file on an own server).
+For remote Worker / own-server deployments using bearer authentication with an HTTPS embedding server, store the token as the Worker secret `EMBEDDINGS_API_KEY` (via `litscout deploy --keys-from-env`, `litscout keys`, or the mode-600 secrets file on an own server).
+
+### Runtime Reachability Note (Cloudflare Workers vs Own Server)
+
+- **Own server (`litscout-server`) or local dev**: Both loopback (`http://127.0.0.1:...`) and public HTTPS endpoints are reachable from the Worker runtime, enabling live query search (`GET /api/v1/search/semantic`, Web UI **Semantic** toggle, MCP `semantic_search`) as well as stored-vector similarity (`Similar papers`, MCP `find_similar_papers`).
+- **Cloudflare Workers with a loopback sidecar**: Cloudflare edge cannot dial `127.0.0.1`, so `litscout` automatically keeps stored-vector features active (`Similar papers`, MCP `find_similar_papers`, and CLI `litscout search --semantic`, which embeds locally and posts the vector to `POST /api/v1/search/semantic`) while hiding the unreachable Worker-side `Semantic` Web UI toggle and `semantic_search` MCP tool.
+- **Scan window**: Exact vector search scans up to `5,000` embedded papers per request, prioritizing saved library papers first and then the most recently ingested papers so library items never age out of results.
 
 ## CLI Workflows
 

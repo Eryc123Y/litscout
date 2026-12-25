@@ -24,7 +24,25 @@ const isLoopbackHostname = (hostname: string) =>
   hostname === "[::1]" ||
   (hostname.startsWith("127.") && z.ipv4().safeParse(hostname).success);
 
-/** OpenAI-compatible embedding base URL: HTTPS anywhere, or HTTP on loopback only. */
+const dnsHostname =
+  /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const canonicalHost = (host: string) => host.toLowerCase().replace(/\.$/, "");
+const isPublicHostname = (host: string) =>
+  dnsHostname.test(host) &&
+  !/\.[0-9]+$|\.(?:localhost|local|internal|lan|home\.arpa|onion)$/.test(host);
+
+/** True when a valid URL points at the local loopback interface. */
+export function isLoopbackEmbeddingUrl(value: string | undefined): boolean {
+  if (!value || !URL.canParse(value)) return false;
+  return isLoopbackHostname(new URL(value).hostname);
+}
+
+/**
+ * OpenAI-compatible embedding base URL:
+ * - `http:` is permitted strictly on loopback (`localhost`, `127.x.x.x`, `[::1]`).
+ * - `https:` is permitted on loopback or public DNS hostnames (rejecting raw IPs,
+ *   link-local metadata addresses, `0.0.0.0`, and `.local`/`.internal`/`.lan` suffixes).
+ */
 export const embeddingBaseUrlSchema = z
   .url({ protocol: /^https?$/ })
   .max(512)
@@ -32,11 +50,12 @@ export const embeddingBaseUrlSchema = z
     if (/[?#]/.test(value) || !URL.canParse(value)) return false;
     const url = new URL(value);
     if (url.username || url.password) return false;
+    if (url.protocol === "http:") return isLoopbackHostname(url.hostname);
     return (
-      url.protocol === "https:" ||
-      (url.protocol === "http:" && isLoopbackHostname(url.hostname))
+      isLoopbackHostname(url.hostname) ||
+      isPublicHostname(canonicalHost(url.hostname))
     );
-  }, "Expected an HTTPS URL or an HTTP loopback URL without credentials, query or fragment");
+  }, "Expected a public HTTPS hostname or an HTTP(S) loopback URL without credentials, query or fragment");
 
 const blockedEnvPrefix = /^(?:CLOUDFLARE|CF|AWS|GITHUB|GH|GOOGLE|AZURE|NPM)_/i;
 

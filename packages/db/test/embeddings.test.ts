@@ -345,7 +345,7 @@ describe("paper_embeddings DB storage and semantic search", () => {
         quantType: "float32",
         limit: 2,
       });
-      expect(p1.items).toHaveLength(2);
+      expect(p1.items.map((i) => i.paperId)).toEqual(["pap_c", "pap_b"]);
       expect(p1.nextCursor).toBe("pap_b");
       const p2 = await listPapersNeedingEmbeddings(d1, {
         modelId: provider.model,
@@ -354,7 +354,7 @@ describe("paper_embeddings DB storage and semantic search", () => {
         limit: 2,
         after: p1.nextCursor!,
       });
-      expect(p2.items.map((i) => i.paperId)).toEqual(["pap_c"]);
+      expect(p2.items.map((i) => i.paperId)).toEqual(["pap_a"]);
       expect(p2.nextCursor).toBeNull();
 
       // Upload embeddings for pap_a and pap_b; leave pap_c unembedded

@@ -11,6 +11,7 @@
  */
 import { Hono } from "hono";
 import {
+  isLoopbackEmbeddingUrl,
   workerEmbeddingConfigSchema,
   type WorkerEmbeddingConfig,
 } from "@litscout/core/embedding-config";
@@ -54,14 +55,59 @@ export function parseWorkerEmbeddingConfig(
   }
 }
 
-/** Construct the configured Worker embedding provider when explicitly enabled. */
+/**
+ * Whether this Worker runtime can reach the configured `/v1/embeddings` URL
+ * for live query encoding. Loopback endpoints are reachable only on an own
+ * server (`LITSCOUT_RUNTIME=server`) or local dev, never from Cloudflare edge.
+ */
+export function isWorkerEmbeddingProviderReachable(
+  env: AppEnv,
+  cfg: WorkerEmbeddingConfig | null,
+): boolean {
+  if (!cfg?.enabled || !cfg.baseUrl) return false;
+  if (!isLoopbackEmbeddingUrl(cfg.baseUrl)) return true;
+  return env.LITSCOUT_RUNTIME === "server" || env.LOCAL_DEV === "true";
+}
+
+/** Construct the configured Worker embedding provider when reachable on this runtime. */
 export function workerEmbeddingProvider(env: AppEnv, fetchImpl?: typeof fetch) {
   const cfg = parseWorkerEmbeddingConfig(env);
-  if (!cfg?.enabled) return null;
+  if (!cfg || !isWorkerEmbeddingProviderReachable(env, cfg)) return null;
   return createEmbeddingProvider(cfg, {
     apiKey: env.EMBEDDINGS_API_KEY,
     fetchImpl,
   });
+}
+
+/**
+ * Resolve model filter overrides without mixing Worker default dimensions or
+ * quantization into a caller's explicit override.
+ */
+function resolveSearchFilter(
+  cfg: WorkerEmbeddingConfig | null,
+  overrides: {
+    modelId?: string;
+    dims?: number;
+    quantType?: WorkerEmbeddingConfig["quantization"];
+  },
+  vectorLength?: number,
+) {
+  const hasOverride =
+    overrides.modelId !== undefined ||
+    overrides.dims !== undefined ||
+    overrides.quantType !== undefined;
+  if (hasOverride) return overrides;
+  if (
+    cfg?.enabled &&
+    (vectorLength === undefined || vectorLength >= cfg.dimensions)
+  ) {
+    return {
+      modelId: cfg.model,
+      dims: cfg.dimensions,
+      quantType: cfg.quantization,
+    };
+  }
+  return {};
 }
 
 export const embeddingsApi = new Hono<WorkerBindings>();
@@ -105,6 +151,7 @@ embeddingsApi.get(embeddingsStatusPath, async (c) => {
     success: true,
     data: {
       enabled: Boolean(cfg?.enabled),
+      querySearchEnabled: isWorkerEmbeddingProviderReachable(c.env, cfg),
       model: cfg?.model ?? null,
       dimensions: cfg?.dimensions ?? null,
       quantization: cfg?.quantization ?? null,
@@ -166,42 +213,66 @@ embeddingsApi.get(semanticSearchPath, async (c) => {
   }
   const { q, limit, kind, top, libraryOnly, modelId, dims, quantType } =
     parsed.data;
+  if (
+    (modelId !== undefined && modelId !== provider.model) ||
+    (dims !== undefined && dims > provider.dimensions)
+  ) {
+    return apiJson(
+      c,
+      {
+        success: false,
+        error: {
+          code: "VALIDATION_ERROR",
+          message:
+            "Query modelId/dims overrides must match the active embedding provider",
+        },
+      },
+      400,
+    );
+  }
+  const targetDims = dims ?? provider.dimensions;
+  const targetQuant = quantType ?? provider.quantization;
+  let queryVec: Float32Array;
   try {
-    const [queryVec] = await provider.embedQueries([q]);
-    const data = await searchByEmbeddingVector(c.env.DB!, queryVec!, {
-      modelId: modelId ?? provider.model,
-      dims: dims ?? provider.dimensions,
-      quantType: quantType ?? provider.quantization,
-      limit,
-      kind,
-      top,
-      topVenues: instanceInfo(c.env).topVenues,
-      libraryOnly,
-    });
-    return apiJson(c, { success: true, data });
+    const [encoded] = await provider.embedQueries([q]);
+    queryVec = encoded!;
   } catch {
     return apiJson(c, {
       success: true,
       data: {
         items: [],
-        modelId: modelId ?? provider.model,
-        dims: dims ?? provider.dimensions,
-        quantType: quantType ?? provider.quantization,
+        modelId: provider.model,
+        dims: targetDims,
+        quantType: targetQuant,
         scanned: 0,
         degraded: true,
         message: "Embedding provider unavailable; use keyword search instead",
       },
     });
   }
+  const data = await searchByEmbeddingVector(c.env.DB!, queryVec, {
+    modelId: provider.model,
+    dims: targetDims,
+    quantType: targetQuant,
+    limit,
+    kind,
+    top,
+    topVenues: instanceInfo(c.env).topVenues,
+    libraryOnly,
+  });
+  return apiJson(c, { success: true, data });
 });
 
 embeddingsApi.post(semanticSearchPath, async (c) => {
   const body = semanticSearchVectorInputSchema.parse(await c.req.json());
   const cfg = parseWorkerEmbeddingConfig(c.env);
+  const filter = resolveSearchFilter(
+    cfg,
+    { modelId: body.modelId, dims: body.dims, quantType: body.quantType },
+    body.vector.length,
+  );
   const data = await searchByEmbeddingVector(c.env.DB!, body.vector, {
-    modelId: body.modelId ?? cfg?.model,
-    dims: body.dims ?? cfg?.dimensions,
-    quantType: body.quantType ?? cfg?.quantization,
+    ...filter,
     limit: body.limit,
     kind: body.kind,
     top: body.top,
@@ -215,12 +286,15 @@ embeddingsApi.get("/papers/:id/similar", async (c) => {
   const paperId = paperIdSchema.parse(c.req.param("id"));
   const query = similarPapersQuerySchema.parse(c.req.query());
   const cfg = parseWorkerEmbeddingConfig(c.env);
+  const filter = resolveSearchFilter(cfg, {
+    modelId: query.modelId,
+    dims: query.dims,
+    quantType: query.quantType,
+  });
   const data = await findSimilarPapers(c.env.DB!, paperId, {
     limit: query.limit,
     libraryOnly: query.libraryOnly,
-    modelId: query.modelId ?? cfg?.model,
-    dims: query.dims ?? cfg?.dimensions,
-    quantType: query.quantType ?? cfg?.quantization,
+    ...filter,
   });
   if (!data) {
     return apiJson(

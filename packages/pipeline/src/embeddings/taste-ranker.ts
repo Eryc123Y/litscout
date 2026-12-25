@@ -102,7 +102,9 @@ function fitRegularizedLogistic(
   const regFactor = l2Lambda / Math.max(1, samples.length);
 
   const gradW = new Float32Array(dims);
-  const learningRate = 1.2;
+  // Joint Hessian over (w, b) with normalized weights and unit vectors has
+  // Lipschitz bound L <= 0.5 + regFactor; clamp step size so 0 < lr * L <= 1.
+  const learningRate = Math.min(1.2, 1 / (0.5 + regFactor));
   const maxIter = 80;
 
   for (let iter = 0; iter < maxIter; iter++) {
@@ -137,8 +139,41 @@ function scoreLogistic(
 ): number {
   let z = model.bias;
   for (let i = 0; i < vec.length; i++) z += model.weights[i]! * vec[i]!;
+  if (!Number.isFinite(z)) return 0.5;
   const clamped = Math.max(-30, Math.min(30, z));
   return 1 / (1 + Math.exp(-clamped));
+}
+
+function scorePrototypeCandidate(
+  vec: Float32Array,
+  posCentroid: Float32Array | null,
+  negCentroid: Float32Array | null,
+  prototypes: readonly Float32Array[],
+): number {
+  const simPos =
+    posCentroid && vec.length === posCentroid.length
+      ? cosineSimilarity(vec, posCentroid)
+      : 0;
+  const simNeg =
+    negCentroid && vec.length === negCentroid.length
+      ? cosineSimilarity(vec, negCentroid)
+      : 0;
+  let simProto = 0;
+  let hasProto = false;
+  for (const proto of prototypes) {
+    if (proto.length !== vec.length) continue;
+    const sim = cosineSimilarity(vec, proto);
+    if (!hasProto || sim > simProto) {
+      simProto = sim;
+      hasProto = true;
+    }
+  }
+  if (posCentroid && hasProto) {
+    return 0.65 * simPos + 0.35 * simProto - 0.35 * Math.max(0, simNeg);
+  }
+  if (posCentroid) return simPos - 0.35 * Math.max(0, simNeg);
+  if (hasProto) return simProto - 0.35 * Math.max(0, simNeg);
+  return 0;
 }
 
 /**
@@ -206,38 +241,11 @@ export function rankSemanticTaste(
   const scores = new Map<string, number>();
   const scored = day.candidates.map((candidate) => {
     const vec = embeddings.get(candidate.paperId);
-    let score = 0;
-    if (vec) {
-      if (linearModel && vec.length === linearModel.weights.length) {
-        score = scoreLogistic(vec, linearModel);
-      } else {
-        const simPos =
-          posCentroid && vec.length === posCentroid.length
-            ? cosineSimilarity(vec, posCentroid)
-            : 0;
-        const simNeg =
-          negCentroid && vec.length === negCentroid.length
-            ? cosineSimilarity(vec, negCentroid)
-            : 0;
-        let simProto = 0;
-        let hasProto = false;
-        for (const proto of prototypes) {
-          if (proto.length !== vec.length) continue;
-          const sim = cosineSimilarity(vec, proto);
-          if (!hasProto || sim > simProto) {
-            simProto = sim;
-            hasProto = true;
-          }
-        }
-        if (posCentroid && hasProto) {
-          score = 0.65 * simPos + 0.35 * simProto - 0.35 * Math.max(0, simNeg);
-        } else if (posCentroid) {
-          score = simPos - 0.35 * Math.max(0, simNeg);
-        } else if (hasProto) {
-          score = simProto - 0.35 * Math.max(0, simNeg);
-        }
-      }
-    }
+    const score = !vec
+      ? 0
+      : linearModel && vec.length === linearModel.weights.length
+        ? scoreLogistic(vec, linearModel)
+        : scorePrototypeCandidate(vec, posCentroid, negCentroid, prototypes);
     scores.set(candidate.paperId, score);
     return { candidate, score };
   });
