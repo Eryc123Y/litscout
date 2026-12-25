@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { defineConfig } from "@litscout/core";
 import { doctorCommand } from "../src/doctor-command";
+import { probeAccessOnboarding } from "../src/doctor-onboarding";
 import type { SetupDeps } from "../src/command-types";
 import { doctorResponse } from "./helpers/doctor";
 
@@ -88,9 +89,9 @@ function healthyOnboardingFetch(
           data: {
             enabled: true,
             querySearchEnabled: true,
-            model: "allenai/specter3-base",
-            dimensions: 768,
-            quantization: "int8",
+            model: "allenai/specter3-small",
+            dimensions: 256,
+            quantization: "float32",
             totalPapers: 100,
             embeddedCount: 42,
             coverageRatio: 0.42,
@@ -276,6 +277,72 @@ describe("doctor --live onboarding diagnostics (R5)", () => {
       apiProtected: false,
       hint: expect.stringMatching(/HTTP 503.*ACCESS_TEAM_DOMAIN/i),
     });
+
+    // Origin Worker HTTP 401 JSON means the request bypassed Cloudflare Access
+    // and hit `privateAuth` directly, so accessLive must fail on both routes.
+    const worker401App = await runDoctor(
+      healthyOnboardingFetch({
+        [`${WEB_URL}/app/`]: () =>
+          Response.json(
+            {
+              success: false,
+              error: { code: "UNAUTHORIZED", message: "Unauthorized" },
+            },
+            { status: 401 },
+          ),
+      }),
+    );
+    expect(worker401App.failed).toBe(true);
+    expect(worker401App.data.checks.accessLive).toMatchObject({
+      ok: false,
+      appProtected: false,
+      hint: expect.stringMatching(/reached the Worker directly \(HTTP 401\)/i),
+    });
+
+    const worker401Api = await runDoctor(
+      healthyOnboardingFetch({
+        [`${WEB_URL}/api/v1/feed/days`]: () =>
+          Response.json(
+            {
+              success: false,
+              error: { code: "UNAUTHORIZED", message: "Unauthorized" },
+            },
+            { status: 401 },
+          ),
+      }),
+    );
+    expect(worker401Api.failed).toBe(true);
+    expect(worker401Api.data.checks.accessLive).toMatchObject({
+      ok: false,
+      apiProtected: false,
+      hint: expect.stringMatching(
+        /reached the Worker directly \(HTTP 401\).*Cf-Access-Jwt-Assertion/i,
+      ),
+    });
+  });
+
+  it("returns null from probeAccessOnboarding when webUrl is non-HTTPS or teamDomain is invalid", async () => {
+    const fetchSpy = vi.fn();
+    const deps = { fetch: fetchSpy } as unknown as SetupDeps;
+    expect(
+      await probeAccessOnboarding(
+        deps,
+        defineConfig({
+          instance: { webUrl: "http://127.0.0.1:8787" },
+          access: { teamDomain: TEAM_DOMAIN, aud: "aud-tag-123" },
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      await probeAccessOnboarding(
+        deps,
+        defineConfig({
+          instance: { webUrl: WEB_URL },
+          access: { teamDomain: "team.example.org", aud: "aud-tag-123" },
+        }),
+      ),
+    ).toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it("does not allow spoofed redirect hostnames to count as Cloudflare Access protection", async () => {
@@ -348,19 +415,19 @@ describe("doctor --live onboarding diagnostics (R5)", () => {
       /loopback address while runtime is cloudflare/i,
     );
 
+    const okEmbed = () =>
+      Response.json({
+        data: [
+          {
+            index: 0,
+            embedding: Array.from({ length: 256 }, (_, i) => (i === 0 ? 1 : 0)),
+          },
+        ],
+      });
+
     const live = await runDoctor(
       healthyOnboardingFetch({
-        "http://127.0.0.1:8088/v1/embeddings": () =>
-          Response.json({
-            data: [
-              {
-                index: 0,
-                embedding: Array.from({ length: 768 }, (_, i) =>
-                  i === 0 ? 1 : 0,
-                ),
-              },
-            ],
-          }),
+        "http://127.0.0.1:8088/v1/embeddings": okEmbed,
       }),
       {
         embeddings: {
@@ -402,17 +469,7 @@ describe("doctor --live onboarding diagnostics (R5)", () => {
 
     const statusDown = await runDoctor(
       healthyOnboardingFetch({
-        "http://127.0.0.1:8088/v1/embeddings": () =>
-          Response.json({
-            data: [
-              {
-                index: 0,
-                embedding: Array.from({ length: 768 }, (_, i) =>
-                  i === 0 ? 1 : 0,
-                ),
-              },
-            ],
-          }),
+        "http://127.0.0.1:8088/v1/embeddings": okEmbed,
         [`${PUBLIC_URL}/api/v1/embeddings/status`]: () =>
           new Response("error", { status: 500 }),
       }),
@@ -431,6 +488,76 @@ describe("doctor --live onboarding diagnostics (R5)", () => {
       providerReachable: true,
       storedEmbeddings: null,
       hint: expect.stringMatching(/embeddings\/status/i),
+    });
+
+    const remoteDisabled = await runDoctor(
+      healthyOnboardingFetch({
+        "http://127.0.0.1:8088/v1/embeddings": okEmbed,
+        [`${PUBLIC_URL}/api/v1/embeddings/status`]: () =>
+          Response.json({
+            success: true,
+            data: {
+              enabled: false,
+              model: null,
+              dimensions: null,
+              quantization: null,
+              totalPapers: 100,
+              embeddedCount: 0,
+              coverageRatio: 0,
+              models: [],
+            },
+          }),
+      }),
+      {
+        embeddings: {
+          enabled: true,
+          baseUrl: "http://127.0.0.1:8088/v1",
+          maxRetries: 0,
+        },
+      },
+      { live: true },
+    );
+    expect(remoteDisabled.failed).toBe(true);
+    expect(remoteDisabled.data.checks.embeddings).toMatchObject({
+      ok: false,
+      providerReachable: true,
+      storedEmbeddings: 0,
+      hint: expect.stringMatching(/reports embeddings disabled/i),
+    });
+
+    const remoteDrift = await runDoctor(
+      healthyOnboardingFetch({
+        "http://127.0.0.1:8088/v1/embeddings": okEmbed,
+        [`${PUBLIC_URL}/api/v1/embeddings/status`]: () =>
+          Response.json({
+            success: true,
+            data: {
+              enabled: true,
+              model: "allenai/specter3-base",
+              dimensions: 768,
+              quantization: "int8",
+              totalPapers: 100,
+              embeddedCount: 12,
+              coverageRatio: 0.12,
+              models: [],
+            },
+          }),
+      }),
+      {
+        embeddings: {
+          enabled: true,
+          baseUrl: "http://127.0.0.1:8088/v1",
+          maxRetries: 0,
+        },
+      },
+      { live: true },
+    );
+    expect(remoteDrift.failed).toBe(true);
+    expect(remoteDrift.data.checks.embeddings).toMatchObject({
+      ok: false,
+      providerReachable: true,
+      storedEmbeddings: 12,
+      hint: expect.stringMatching(/differs from local config/i),
     });
   });
 });

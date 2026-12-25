@@ -9,7 +9,12 @@
 
 import { z } from "zod";
 import type { LitScoutConfig } from "@litscout/core";
-import { apiOrigin } from "@litscout/core/config";
+import {
+  apiOrigin,
+  httpsBrowserOrigin,
+  loopbackHost,
+} from "@litscout/core/config";
+import { isLoopbackEmbeddingUrl } from "@litscout/core/embedding-config";
 import type { Runtime } from "@litscout/pipeline/server-contracts";
 import {
   embeddingsStatusPath,
@@ -71,16 +76,6 @@ export interface EmbeddingsDoctorResult {
     readonly hint?: string;
   };
   readonly warnings: string[];
-}
-
-function isLoopbackHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  return (
-    host === "localhost" ||
-    host === "::1" ||
-    host === "127.0.0.1" ||
-    host.startsWith("127.")
-  );
 }
 
 /**
@@ -180,7 +175,7 @@ export async function probeOAuthOnboarding(
     try {
       const resourceUrl = new URL(protectedData.resource);
       const originMatches =
-        isLoopbackHost(originUrl.hostname) ||
+        loopbackHost(originUrl.hostname) ||
         resourceUrl.origin.toLowerCase() === originUrl.origin.toLowerCase();
       protectedResource = resourceUrl.pathname === "/mcp" && originMatches;
     } catch {
@@ -227,18 +222,28 @@ export async function probeOAuthOnboarding(
  * Probe the live Cloudflare Access deployment on `instance.webUrl`:
  * 1. Signing JWKS reachable on `https://<teamDomain>/cdn-cgi/access/certs`
  * 2. Public Bypass app allows unauthenticated `GET /api/v1/instance`
- * 3. Private Allow app protects `GET /app/`
- * 4. Private Allow app + Worker verification protect `GET /api/v1/feed/days`
+ * 3. Private Allow app redirects unauthenticated `GET /app/` to `teamDomain`
+ * 4. Private Allow app redirects unauthenticated `GET /api/v1/feed/days` to `teamDomain`
+ *
+ * Requires an actual Cloudflare Access 3xx redirect to `teamDomain` on both
+ * `/app/` and `/api/v1/feed/days`: an HTTP 401 means the request bypassed
+ * Cloudflare Access and hit LitScout's origin `privateAuth` middleware directly.
  */
 export async function probeAccessOnboarding(
   deps: SetupDeps,
   config: LitScoutConfig,
 ): Promise<AccessLiveCheck | null> {
   const { teamDomain, aud } = config.access;
-  const { webUrl } = config.instance;
-  if (!teamDomain || !aud || !webUrl) return null;
+  const webOrigin = httpsBrowserOrigin(config.instance.webUrl);
+  if (
+    !teamDomain ||
+    !/\.cloudflareaccess\.com$/i.test(teamDomain) ||
+    !aud ||
+    !webOrigin
+  ) {
+    return null;
+  }
 
-  const webOrigin = new URL(webUrl).origin;
   const certsUrl = new URL(`https://${teamDomain}/cdn-cgi/access/certs`);
   const instanceUrl = new URL("/api/v1/instance", webOrigin);
   const appUrl = new URL("/app/", webOrigin);
@@ -259,14 +264,8 @@ export async function probeAccessOnboarding(
     !instanceBlocked &&
     (await parseJson(instanceRes, instanceEnvelopeSchema)) !== null;
 
-  const appProtected =
-    isAccessRedirect(appRes, appUrl, teamDomain) ||
-    appRes?.status === 401 ||
-    appRes?.status === 403;
-  const apiProtected =
-    isAccessRedirect(apiRes, privateApiUrl, teamDomain) ||
-    apiRes?.status === 401 ||
-    apiRes?.status === 403;
+  const appProtected = isAccessRedirect(appRes, appUrl, teamDomain);
+  const apiProtected = isAccessRedirect(apiRes, privateApiUrl, teamDomain);
 
   const ok = certs && instanceBypass && appProtected && apiProtected;
   const hint = accessLiveHint({
@@ -310,15 +309,78 @@ function accessLiveHint(state: {
     return `${state.webOrigin}/api/v1/instance did not return HTTP 200 JSON. Check the custom domain route and public Bypass Access app.`;
   if (state.appStatus === 200)
     return `${state.webOrigin}/app/ returned HTTP 200 without Cloudflare Access authentication. Confirm the private Self-hosted Allow app covers HOST/app and HOST/api/v1.`;
+  if (state.appStatus === 401)
+    return `${state.webOrigin}/app/ reached the Worker directly (HTTP 401) without a Cloudflare Access login redirect to ${state.teamDomain}. Confirm the private Self-hosted Allow app covers HOST/app and HOST/api/v1.`;
   if (!state.appProtected)
-    return `${state.webOrigin}/app/ did not challenge unauthenticated requests with Cloudflare Access (${state.teamDomain}). Check the private Allow app hostname and paths.`;
+    return `${state.webOrigin}/app/ did not redirect unauthenticated requests to Cloudflare Access (${state.teamDomain}). Check the private Allow app hostname and paths.`;
   if (state.apiStatus === 503)
     return `${state.webOrigin}/api/v1/feed/days returned HTTP 503. Redeploy or update the server so ACCESS_TEAM_DOMAIN and ACCESS_AUD match your private Access app.`;
   if (state.apiStatus === 200)
     return `${state.webOrigin}/api/v1/feed/days returned HTTP 200 without authentication. Confirm the private Allow app covers HOST/api/v1 and LOCAL_DEV is disabled.`;
+  if (state.apiStatus === 401)
+    return `${state.webOrigin}/api/v1/feed/days reached the Worker directly (HTTP 401) without a Cloudflare Access redirect to ${state.teamDomain}. Confirm the private Self-hosted Allow app covers both HOST/app and HOST/api/v1 so browser API calls receive Cf-Access-Jwt-Assertion.`;
   if (!state.apiProtected)
-    return `${state.webOrigin}/api/v1/feed/days did not challenge unauthenticated requests with Cloudflare Access (${state.teamDomain}). Check the private Allow app paths.`;
+    return `${state.webOrigin}/api/v1/feed/days did not redirect unauthenticated requests to Cloudflare Access (${state.teamDomain}). Check the private Allow app paths.`;
   return undefined;
+}
+
+type RemoteEmbeddingsProbe = {
+  ok: boolean;
+  storedEmbeddings: number | null;
+  hint?: string;
+};
+
+async function probeRemoteEmbeddingsStatus(
+  deps: SetupDeps,
+  config: LitScoutConfig,
+): Promise<RemoteEmbeddingsProbe> {
+  const origin = apiOrigin(config.instance.publicUrl);
+  const token = origin
+    ? await credential(deps, origin).catch(() => undefined)
+    : undefined;
+  if (!origin || !token) return { ok: true, storedEmbeddings: null };
+
+  const statusRes = await manualGet(
+    deps,
+    new URL(`/api/v1${embeddingsStatusPath}`, origin),
+    {
+      authorization: `Bearer ${token}`,
+      accept: "application/json",
+    },
+  );
+  const envelope = await parseJson(
+    statusRes,
+    z.object({ success: z.literal(true), data: embeddingsStatusSchema }),
+  );
+  if (!envelope) {
+    return {
+      ok: false,
+      storedEmbeddings: null,
+      hint: "Could not read /api/v1/embeddings/status from the LitScout instance. Run migrations and verify the scheduler token.",
+    };
+  }
+
+  const remote = envelope.data;
+  const { model, dimensions, quantization } = config.embeddings;
+  if (!remote.enabled) {
+    return {
+      ok: false,
+      storedEmbeddings: remote.embeddedCount,
+      hint: "The deployed instance reports embeddings disabled. Redeploy or rerun litscout server init --force after enabling embeddings in litscout.config.ts.",
+    };
+  }
+  if (
+    remote.model !== model ||
+    remote.dimensions !== dimensions ||
+    remote.quantization !== quantization
+  ) {
+    return {
+      ok: false,
+      storedEmbeddings: remote.embeddedCount,
+      hint: `Deployed embeddings config (${remote.model ?? "none"}/${remote.dimensions ?? "none"}/${remote.quantization ?? "none"}) differs from local config (${model}/${dimensions}/${quantization}). Redeploy or rerun litscout server init --force.`,
+    };
+  }
+  return { ok: true, storedEmbeddings: remote.embeddedCount };
 }
 
 /**
@@ -339,16 +401,10 @@ export async function checkEmbeddingsDoctor(
   const env = deps.env ?? process.env;
   const keyMissing = Boolean(apiKeyEnv && !env[apiKeyEnv]?.trim());
 
-  if (runtime === "cloudflare" && baseUrl) {
-    try {
-      if (isLoopbackHost(new URL(baseUrl).hostname)) {
-        warnings.push(
-          "embeddings.baseUrl points to a loopback address while runtime is cloudflare; CLI backfill works locally, while Worker-side semantic_search needs a publicly reachable HTTPS endpoint.",
-        );
-      }
-    } catch {
-      // Schema validation already guards URL syntax.
-    }
+  if (runtime === "cloudflare" && isLoopbackEmbeddingUrl(baseUrl)) {
+    warnings.push(
+      "embeddings.baseUrl points to a loopback address while runtime is cloudflare; CLI backfill works locally, while Worker-side semantic_search needs a publicly reachable HTTPS endpoint.",
+    );
   }
 
   if (!live) {
@@ -372,52 +428,24 @@ export async function checkEmbeddingsDoctor(
     env,
     fetchImpl: deps.fetch,
   });
-  const providerHealth = provider
-    ? await provider.healthCheck()
-    : {
-        ok: false,
-        latencyMs: 0,
-        error: "Embedding provider is not configured.",
-      };
+  const [providerHealth, remote] = await Promise.all([
+    provider
+      ? provider.healthCheck()
+      : Promise.resolve({
+          ok: false,
+          latencyMs: 0,
+          error: "Embedding provider is not configured.",
+        }),
+    probeRemoteEmbeddingsStatus(deps, config),
+  ]);
 
-  let storedEmbeddings: number | null = null;
-  let remoteOk = true;
-  const origin = apiOrigin(config.instance.publicUrl);
-  const token = origin
-    ? await credential(deps, origin).catch(() => undefined)
-    : undefined;
-  if (origin && token) {
-    const statusRes = await manualGet(
-      deps,
-      new URL(`/api/v1${embeddingsStatusPath}`, origin),
-      {
-        authorization: `Bearer ${token}`,
-        accept: "application/json",
-      },
-    );
-    const envelope = await parseJson(
-      statusRes,
-      z.object({ success: z.literal(true), data: embeddingsStatusSchema }),
-    );
-    if (envelope) {
-      storedEmbeddings = envelope.data.embeddedCount;
-    } else {
-      remoteOk = false;
-    }
-  }
-
-  const ok = !keyMissing && providerHealth.ok && remoteOk;
-  let hint: string | undefined;
-  if (keyMissing) {
-    hint = `Set the ${apiKeyEnv} environment variable for embeddings.apiKeyEnv.`;
-  } else if (!providerHealth.ok) {
-    hint =
-      providerHealth.error ??
-      "Embedding provider health check failed. Verify embeddings.baseUrl is running and reachable.";
-  } else if (!remoteOk) {
-    hint =
-      "Could not read /api/v1/embeddings/status from the LitScout instance. Run migrations and verify the scheduler token.";
-  }
+  const ok = !keyMissing && providerHealth.ok && remote.ok;
+  const hint = keyMissing
+    ? `Set the ${apiKeyEnv} environment variable for embeddings.apiKeyEnv.`
+    : !providerHealth.ok
+      ? (providerHealth.error ??
+        "Embedding provider health check failed. Verify embeddings.baseUrl is running and reachable.")
+      : remote.hint;
 
   return {
     check: {
@@ -426,7 +454,7 @@ export async function checkEmbeddingsDoctor(
       dimensions,
       quantization,
       providerReachable: providerHealth.ok,
-      storedEmbeddings,
+      storedEmbeddings: remote.storedEmbeddings,
       ...(hint ? { hint } : {}),
     },
     warnings,

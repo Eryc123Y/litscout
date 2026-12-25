@@ -43,13 +43,16 @@ function treeBytes(targetPath) {
 
 function listRemovableTargets(nodeModulesDir) {
   const targets = [];
-  let entries;
+  let rootStat;
   try {
-    entries = readdirSync(nodeModulesDir);
+    rootStat = lstatSync(nodeModulesDir);
   } catch (error) {
     if (error && error.code === "ENOENT") return targets;
     throw error;
   }
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return targets;
+
+  const entries = readdirSync(nodeModulesDir);
 
   for (const name of entries.sort()) {
     const fullPath = path.join(nodeModulesDir, name);

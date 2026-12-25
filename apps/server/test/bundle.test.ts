@@ -61,6 +61,8 @@ describe("server release bundle dependency audit", () => {
 
     const sample = [
       'import { z } from "zod";',
+      "import {\n  load,\n  type CheerioAPI,\n} from 'cheerio';",
+      'export {\n  ulid,\n} from "ulid";',
       'import fs from "node:fs";',
       'import { Buffer } from "buffer";',
       'import { defineConfig } from "@litscout/core/config";',
@@ -68,12 +70,21 @@ describe("server release bundle dependency audit", () => {
       'const mod = await import("pdfjs-dist/legacy/build/pdf.mjs");',
       'const xml = __require("fast-xml-parser");',
       'const cf = await import("@cloudflare/build-output-utils");',
-      'const text = "not an import from fake-pkg";',
+      'const re = /"require(\\"regex-fake\\")"/g;',
+      '// require("comment-fake")',
+      '/* import foo from "block-comment-fake"; */',
+      "const text = \"Cannot import('string-fake') or require('string-fake-2')\";",
+      'const tpl = `\nimport x from "template-fake";\n${await import("jiti")}\n`;',
+      'const obj = { require(x) { return x; } }; obj.require("method-fake");',
+      'export const message = "from \\"export-const-fake\\"";',
     ].join("\n");
     expect(mod.extractExternalPackages(sample)).toEqual([
       "@cloudflare/build-output-utils",
+      "cheerio",
       "fast-xml-parser",
+      "jiti",
       "pdfjs-dist",
+      "ulid",
       "zod",
     ]);
   });
@@ -237,6 +248,27 @@ describe("prune-optional-deps.mjs", () => {
       const parsed = JSON.parse(raw);
       expect(parsed.removed).toEqual([]);
       expect(existsSync(path.join(outside, "keep.txt"))).toBe(true);
+
+      // Top-level node_modules symlink must also be ignored.
+      const symRoot = mkdtempSync(
+        path.join(tmpdir(), "litscout-prune-symroot-"),
+      );
+      const extModules = mkdtempSync(
+        path.join(tmpdir(), "litscout-prune-extmods-"),
+      );
+      try {
+        mkdirSync(path.join(extModules, "sharp"), { recursive: true });
+        writeFileSync(path.join(extModules, "sharp/index.js"), "keep");
+        symlinkSync(extModules, path.join(symRoot, "node_modules"));
+        const symRaw = execFileSync("node", [pruneScript, symRoot, "--json"], {
+          encoding: "utf8",
+        });
+        expect(JSON.parse(symRaw).removed).toEqual([]);
+        expect(existsSync(path.join(extModules, "sharp/index.js"))).toBe(true);
+      } finally {
+        rmSync(symRoot, { recursive: true, force: true });
+        rmSync(extModules, { recursive: true, force: true });
+      }
     } finally {
       rmSync(root, { recursive: true, force: true });
       rmSync(outside, { recursive: true, force: true });

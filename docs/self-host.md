@@ -131,7 +131,7 @@ Access and OAuth boundaries from a clean machine:
      returns signing keys, `GET https://HOST/api/v1/instance` returns HTTP 200
      JSON (proving the public Bypass app is active), and unauthenticated
      `GET https://HOST/app/` and `GET https://HOST/api/v1/feed/days` are
-     challenged by Access (never HTTP 200 or 503).
+     redirected to Cloudflare Access (never HTTP 200, 401, or 503).
    - `oauth` checks that `/.well-known/oauth-protected-resource/mcp`,
      `/.well-known/oauth-authorization-server`, and unauthenticated
      `GET /mcp` (HTTP 401 Bearer challenge) answer directly on

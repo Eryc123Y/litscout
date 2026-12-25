@@ -47,31 +47,295 @@ function packageRoot(specifier) {
   return specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
 }
 
+const NON_IMPORT_CLAUSE_KEYWORDS = new Set([
+  "const",
+  "let",
+  "var",
+  "function",
+  "class",
+  "async",
+  "default",
+  "new",
+  "return",
+  "if",
+  "for",
+  "while",
+]);
+
+const REGEX_PRECEDING_KEYWORDS = new Set([
+  "return",
+  "throw",
+  "case",
+  "in",
+  "of",
+  "typeof",
+  "void",
+  "delete",
+  "yield",
+  "await",
+  "else",
+  "do",
+]);
+
+function isIdentStart(code) {
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95 ||
+    code === 36
+  );
+}
+
+function isIdentPart(code) {
+  return isIdentStart(code) || (code >= 48 && code <= 57);
+}
+
+function skipStringLiteral(source, start, quote) {
+  let i = start + 1;
+  let value = "";
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === "\\") {
+      if (i + 1 < source.length) value += source[i + 1];
+      i += 2;
+      continue;
+    }
+    if (ch === quote) return { end: i + 1, value };
+    value += ch;
+    i++;
+  }
+  return { end: source.length, value };
+}
+
+function skipRegexLiteral(source, start) {
+  let i = start + 1;
+  let inClass = false;
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === "\\") {
+      i += 2;
+      continue;
+    }
+    if (ch === "[") inClass = true;
+    else if (ch === "]") inClass = false;
+    else if (ch === "/" && !inClass) {
+      i++;
+      while (i < source.length && /[a-z]/i.test(source[i])) i++;
+      return i;
+    } else if (ch === "\n" || ch === "\r") {
+      return start + 1;
+    }
+    i++;
+  }
+  return source.length;
+}
+
+function canPrecedeRegex(prev) {
+  if (!prev) return true;
+  if (prev.kind === "ident") return REGEX_PRECEDING_KEYWORDS.has(prev.value);
+  if (prev.kind !== "punct") return false;
+  return prev.value !== ")" && prev.value !== "]";
+}
+
+/**
+ * Tokenise JS/ESM source while skipping comments, regex literals, and plain
+ * template literal text (descending only into `${...}` expressions).
+ */
+function tokenizeJs(source) {
+  const tokens = [];
+  const templateBraceDepths = [];
+  let braceDepth = 0;
+  let i = 0;
+
+  const scanTemplateChunk = (start) => {
+    let j = start;
+    while (j < source.length) {
+      const ch = source[j];
+      if (ch === "\\") {
+        j += 2;
+        continue;
+      }
+      if (ch === "`") return j + 1;
+      if (ch === "$" && source[j + 1] === "{") {
+        templateBraceDepths.push(braceDepth);
+        braceDepth++;
+        tokens.push({ kind: "punct", value: "{" });
+        return j + 2;
+      }
+      j++;
+    }
+    return source.length;
+  };
+
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch <= " ") {
+      i++;
+      continue;
+    }
+    if (ch === "/" && source[i + 1] === "/") {
+      const nl = source.indexOf("\n", i + 2);
+      i = nl === -1 ? source.length : nl + 1;
+      continue;
+    }
+    if (ch === "/" && source[i + 1] === "*") {
+      const end = source.indexOf("*/", i + 2);
+      i = end === -1 ? source.length : end + 2;
+      continue;
+    }
+    if (ch === "/" && canPrecedeRegex(tokens[tokens.length - 1])) {
+      i = skipRegexLiteral(source, i);
+      tokens.push({ kind: "regex", value: "" });
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const lit = skipStringLiteral(source, i, ch);
+      tokens.push({ kind: "string", value: lit.value });
+      i = lit.end;
+      continue;
+    }
+    if (ch === "`") {
+      tokens.push({ kind: "template", value: "" });
+      i = scanTemplateChunk(i + 1);
+      continue;
+    }
+    if (ch === "{") {
+      braceDepth++;
+      tokens.push({ kind: "punct", value: "{" });
+      i++;
+      continue;
+    }
+    if (ch === "}") {
+      braceDepth = Math.max(0, braceDepth - 1);
+      tokens.push({ kind: "punct", value: "}" });
+      i++;
+      if (
+        templateBraceDepths.length > 0 &&
+        templateBraceDepths[templateBraceDepths.length - 1] === braceDepth
+      ) {
+        templateBraceDepths.pop();
+        i = scanTemplateChunk(i);
+      }
+      continue;
+    }
+    if (isIdentStart(source.charCodeAt(i))) {
+      let j = i + 1;
+      while (j < source.length && isIdentPart(source.charCodeAt(j))) j++;
+      tokens.push({ kind: "ident", value: source.slice(i, j) });
+      i = j;
+      continue;
+    }
+    tokens.push({ kind: "punct", value: ch });
+    i++;
+  }
+  return tokens;
+}
+
+function recordExternalSpecifier(packages, spec) {
+  if (
+    !spec ||
+    spec.startsWith(".") ||
+    spec.startsWith("/") ||
+    spec.startsWith("node:") ||
+    spec.startsWith("cloudflare:") ||
+    !VALID_NPM_SPEC.test(spec)
+  ) {
+    return;
+  }
+  const root = packageRoot(spec);
+  if (root.startsWith("@litscout/") || BUILTIN_NAMES.has(root)) return;
+  packages.add(root);
+}
+
 /**
  * Extract external npm package names imported or required by a built ESM bundle.
- * Ignores relative paths, Node built-ins, `cloudflare:*`, and `@litscout/*`.
+ * Handles multiline `esbuild` ESM import/export clauses and ignores comments,
+ * regex literals, string literals, and plain template literal text.
  */
 export function extractExternalPackages(source) {
+  const tokens = tokenizeJs(source);
   const packages = new Set();
-  const patterns = [
-    /(?:^|[;\n])\s*(?:import|export)\s+(?:[^"'`\n;]*?\s+from\s+)?["']([^"'\n]+)["']/gm,
-    /\b(?:import|__require|require)\s*\(\s*["']([^"'\n]+)["']\s*\)/g,
-  ];
-  for (const pattern of patterns) {
-    for (const match of source.matchAll(pattern)) {
-      const spec = match[1];
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    const prev = tokens[i - 1];
+    if (tok.kind !== "ident") continue;
+    if (prev && prev.kind === "punct" && prev.value === ".") continue;
+
+    if (tok.value === "require" || tok.value === "__require") {
       if (
-        !spec ||
-        spec.startsWith(".") ||
-        spec.startsWith("/") ||
-        spec.startsWith("node:") ||
-        spec.startsWith("cloudflare:") ||
-        !VALID_NPM_SPEC.test(spec)
-      )
+        tokens[i + 1]?.kind === "punct" &&
+        tokens[i + 1]?.value === "(" &&
+        tokens[i + 2]?.kind === "string" &&
+        tokens[i + 3]?.kind === "punct" &&
+        tokens[i + 3]?.value === ")"
+      ) {
+        recordExternalSpecifier(packages, tokens[i + 2].value);
+        i += 3;
+      }
+      continue;
+    }
+
+    if (tok.value === "import" || tok.value === "export") {
+      const next = tokens[i + 1];
+      if (!next) continue;
+      if (tok.value === "import" && next.kind === "string") {
+        recordExternalSpecifier(packages, next.value);
+        i++;
         continue;
-      const root = packageRoot(spec);
-      if (root.startsWith("@litscout/") || BUILTIN_NAMES.has(root)) continue;
-      packages.add(root);
+      }
+      if (
+        tok.value === "import" &&
+        next.kind === "punct" &&
+        next.value === "(" &&
+        tokens[i + 2]?.kind === "string" &&
+        tokens[i + 3]?.kind === "punct" &&
+        tokens[i + 3]?.value === ")"
+      ) {
+        recordExternalSpecifier(packages, tokens[i + 2].value);
+        i += 3;
+        continue;
+      }
+
+      // Scan single-line or multiline ESM `import ... from "pkg"` / `export ... from "pkg"`.
+      let j = i + 1;
+      let braceLevel = 0;
+      while (j < tokens.length) {
+        const cur = tokens[j];
+        if (
+          braceLevel === 0 &&
+          cur.kind === "ident" &&
+          cur.value === "from" &&
+          tokens[j + 1]?.kind === "string"
+        ) {
+          recordExternalSpecifier(packages, tokens[j + 1].value);
+          i = j + 1;
+          break;
+        }
+        if (cur.kind === "punct" && cur.value === "{") {
+          braceLevel++;
+          j++;
+          continue;
+        }
+        if (cur.kind === "punct" && cur.value === "}") {
+          if (braceLevel === 0) break;
+          braceLevel--;
+          j++;
+          continue;
+        }
+        if (cur.kind === "punct" && (cur.value === "," || cur.value === "*")) {
+          j++;
+          continue;
+        }
+        if (cur.kind === "ident") {
+          if (braceLevel === 0 && NON_IMPORT_CLAUSE_KEYWORDS.has(cur.value))
+            break;
+          j++;
+          continue;
+        }
+        // Any other token (`=`, `(`, `;`, string, etc.) ends an import/export clause.
+        break;
+      }
     }
   }
   return [...packages].sort();

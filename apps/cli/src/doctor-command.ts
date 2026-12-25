@@ -1,3 +1,12 @@
+/**
+ * Diagnostics for `litscout doctor` across Cloudflare and own-server runtimes.
+ *
+ * Offline checks verify local Node, config, Cloudflare CLI login, Worker health,
+ * scheduler token scopes, Access config shape, agent preflight, and vault paths.
+ * Live onboarding probes (OAuth discovery, Cloudflare Access boundaries, and
+ * embedding provider/deployment alignment) run only under `--live` via
+ * `./doctor-onboarding`.
+ */
 import { databaseLimitBytes, retentionReport } from "./prune-command";
 import path from "node:path";
 import { access, lstat } from "node:fs/promises";
