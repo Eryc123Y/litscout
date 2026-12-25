@@ -127,6 +127,21 @@ it("handles missing legacy dates, empty filters, malformed links and month input
       "arxiv:2611.1",
     ),
   ).toBe(true);
+  expect(
+    matchesPaper(
+      { ...paper, identifiers: [{ scheme: "arxiv", value: "2611.1" }] },
+      "arXiv:2611.1v2",
+    ),
+  ).toBe(true);
+  expect(
+    matchesPaper(
+      {
+        ...paper,
+        identifiers: [{ scheme: "doi", value: "10.1109/tvcg.2026.1" }],
+      },
+      "DOI:10.1109/TVCG.2026.1",
+    ),
+  ).toBe(true);
   expect(matchesPaper(paper, "pap_a")).toBe(true);
   expect(matchesPaper(paper, "absent")).toBe(false);
   expect(today("UTC")).toMatch(/^\d{4}-\d\d-\d\d$/);
@@ -204,17 +219,31 @@ describe("every link of the old LitScout Daily site has a target (H0)", () => {
       "#day=2026-11-17&type=journal",
       "/public/days/2026-11-17?kind=journal&top=true",
     ],
-    // Filters the new reader does not have are dropped.
+    // Public-code filter maps `code=1` to `code=true`; filters the new reader
+    // does not have (`type=other`, `area`, `free`, `category`) are dropped.
+    ["#day=2026-11-17&code=1", "/public/days/2026-11-17?code=true"],
     [
-      "#day=2026-11-17&type=other&area=ML+and+vision&code=1&free=1",
+      "#day=2026-11-17&type=other&area=ML+and+vision&free=1&category=cs.CV",
       "/public/days/2026-11-17",
     ],
     ["#day=2026-11-17&type=weird", "/public/days/2026-11-17"],
-    // The venue stream of one week: the day list, from the end of that week.
+    // Pseudo-topics (`all`, `matches`, `authors`) drop even without configured topics.
+    [
+      "#day=2026-11-17&topic=all&paper=2611.00001v2",
+      "/public/days/2026-11-17?paper=2611.00001",
+    ],
+    // The venue stream of one week: the day list from the end of that ISO week,
+    // or the full paper record when a venue paper is open.
     ["#stream=venues&week=2026-11-09", "/public/days?before=2026-11-16"],
+    ["#stream=venues&week=2026-11-12", "/public/days?before=2026-11-16"],
     ["#stream=venues&week=bad", "/public/days"],
+    [
+      "#stream=venues&week=2026-11-09&paper=doi%3A10.1109%2Ftvcg.2026.3747406",
+      "/public/papers/doi%3A10.1109%2Ftvcg.2026.3747406",
+    ],
     // Without a day: the newest day.
-    ["#code=1", "/public/today"],
+    ["#code=1", "/public/today?code=true"],
+    ["#free=1", "/public/today"],
   ])("%s → %s", (hash, target) => {
     expect(legacyRoute(hash, true, topics)).toBe(target);
   });
@@ -228,7 +257,11 @@ describe("every link of the old LitScout Daily site has a target (H0)", () => {
     expect(legacyRoute("#day=2026-11-17&topic=Vision", true, [])).toBe(
       "/public/days/2026-11-17?topic=Vision",
     );
+    expect(legacyRoute("#day=2026-11-17&topic=all", false, [])).toBe(
+      "/app/days/2026-11-17",
+    );
     expect(legacyRoute("#digest", true, topics)).toBeNull();
+    expect(legacyRoute("#paperList", true, topics)).toBeNull();
     expect(legacyRoute("", true, topics)).toBeNull();
   });
 });

@@ -6,7 +6,8 @@ export function normaliseUrl(raw: string): string {
   const segments = path.split("/");
   // A paper identifier is opaque data inside one encoded segment. DOI and
   // historical arXiv identifiers can contain '/', which is not a route separator.
-  const paperIdPath = /^\/api\/v1\/(?:public\/)?papers\/[^/]+$/.test(path);
+  const paperIdPath =
+    /^\/(?:api\/v1\/(?:public\/)?|(?:public|app)\/)papers\/[^/]+$/.test(path);
   for (const [index, segment] of segments.entries()) {
     const decoded = decodeURIComponent(segment);
     const paperId = paperIdPath && index === segments.length - 1;

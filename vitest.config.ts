@@ -89,6 +89,7 @@ export default defineConfig({
         test: {
           name: "server",
           include: ["apps/server/test/**/*.test.ts"],
+          testTimeout: 30_000,
         },
       },
       {

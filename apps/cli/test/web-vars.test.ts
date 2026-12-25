@@ -68,3 +68,25 @@ it("passes the vault conventions guide URL from the config, and nothing when uns
     defineConfig({ vault: { guideUrl: "javascript:alert(1)" } }),
   ).toThrow();
 });
+
+it("publishes opt-in browser redirect hostnames and legacy redirect switches only when configured", () => {
+  expect(webVars(defineConfig({}))).not.toHaveProperty("WEB_URL");
+  expect(webVars(defineConfig({}))).not.toHaveProperty("REDIRECT_HOSTS");
+  expect(webVars(defineConfig({}))).not.toHaveProperty("LEGACY_REDIRECTS");
+
+  const vars = webVars(
+    defineConfig({
+      instance: {
+        webUrl: "https://reader.example",
+        redirectHosts: ["old.reader.example", "preview.reader.example"],
+        legacyRedirects: false,
+      },
+    }),
+  );
+  expect(vars.WEB_URL).toBe("https://reader.example");
+  expect(vars.REDIRECT_HOSTS).toBe("old.reader.example,preview.reader.example");
+  expect(vars.LEGACY_REDIRECTS).toBe("false");
+  expect(JSON.parse(vars.INSTANCE_CONFIG)).toMatchObject({
+    legacyRedirects: false,
+  });
+});

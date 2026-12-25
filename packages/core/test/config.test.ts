@@ -255,3 +255,54 @@ it("sends tokens only to HTTPS or the loopback interface", () => {
   expect(apiOrigin("http://127.example.org")).toBeUndefined();
   expect(apiOrigin(undefined)).toBeUndefined();
 });
+
+it("validates opt-in redirectHosts and legacyRedirects settings", () => {
+  const defaults = defineConfig({});
+  expect(defaults.instance.redirectHosts).toEqual([]);
+  expect(defaults.instance.legacyRedirects).toBe(true);
+
+  const configured = defineConfig({
+    instance: {
+      publicUrl: "https://api.reader.example",
+      webUrl: "https://reader.example",
+      redirectHosts: ["Staging.Reader.Example", "staging.reader.example"],
+      legacyRedirects: false,
+    },
+  });
+  expect(configured.instance.redirectHosts).toEqual(["staging.reader.example"]);
+  expect(configured.instance.legacyRedirects).toBe(false);
+
+  expect(() =>
+    defineConfig({
+      instance: { redirectHosts: ["staging.reader.example"] },
+    }),
+  ).toThrow(/requires an HTTPS instance\.webUrl/);
+
+  expect(() =>
+    defineConfig({
+      instance: {
+        webUrl: "https://reader.example",
+        redirectHosts: ["READER.example"],
+      },
+    }),
+  ).toThrow(/own hostname/);
+
+  expect(() =>
+    defineConfig({
+      instance: {
+        publicUrl: "https://api.reader.example",
+        webUrl: "https://reader.example",
+        redirectHosts: ["api.reader.example"],
+      },
+    }),
+  ).toThrow(/API\/MCP hostname/);
+
+  expect(() =>
+    defineConfig({
+      instance: {
+        webUrl: "https://reader.example",
+        redirectHosts: ["https://staging.reader.example"],
+      },
+    }),
+  ).toThrow(/redirectHosts/);
+});

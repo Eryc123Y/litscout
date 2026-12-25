@@ -100,6 +100,14 @@ export const configSchema = z.strictObject({
       timezone: timezone.default("UTC"),
       language: z.enum(["en", "zh"]).default("en"),
       publicFeed: z.boolean().default(false),
+      redirectHosts: z
+        .array(teamDomainSchema)
+        .max(20)
+        .default([])
+        .transform((hosts) => [
+          ...new Set(hosts.map((host) => host.toLowerCase())),
+        ]),
+      legacyRedirects: z.boolean().default(true),
       limits: z
         .strictObject({ ingest: ingestLimitsSchema.prefault({}) })
         .prefault({}),
@@ -108,7 +116,41 @@ export const configSchema = z.strictObject({
     .transform((instance) => ({
       ...instance,
       webUrl: instance.webUrl ?? httpsBrowserOrigin(instance.publicUrl),
-    })),
+    }))
+    .superRefine((instance, ctx) => {
+      if (!instance.redirectHosts.length) return;
+      if (!instance.webUrl) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["redirectHosts"],
+          message:
+            "instance.redirectHosts requires an HTTPS instance.webUrl target",
+        });
+        return;
+      }
+      const webHost = new URL(instance.webUrl).hostname.toLowerCase();
+      if (instance.redirectHosts.includes(webHost))
+        ctx.addIssue({
+          code: "custom",
+          path: ["redirectHosts"],
+          message:
+            "instance.redirectHosts cannot include instance.webUrl's own hostname",
+        });
+      const apiHost = instance.publicUrl
+        ? new URL(instance.publicUrl).hostname.toLowerCase()
+        : undefined;
+      if (
+        apiHost &&
+        apiHost !== webHost &&
+        instance.redirectHosts.includes(apiHost)
+      )
+        ctx.addIssue({
+          code: "custom",
+          path: ["redirectHosts"],
+          message:
+            "instance.redirectHosts cannot include instance.publicUrl's API/MCP hostname",
+        });
+    }),
   sources: z
     .strictObject({
       crawlTimeoutSeconds: z.number().int().min(1).max(86400).default(1200),

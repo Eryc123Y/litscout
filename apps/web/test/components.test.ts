@@ -797,3 +797,16 @@ it("keeps the stored list width when the window grows from phone size", async ()
   expect(main.style.getPropertyValue("--list-width")).toBe("520px");
   localStorage.removeItem("litscout.listWidth");
 });
+
+it("resolves legacy digest topic=all and weekly venue-paper hash links", async () => {
+  mount("/#day=2026-11-17&topic=all&paper=2611.00001v2");
+  await screen.findByRole("heading", { name: "Stereo study" });
+  const reader = screen.getByRole("region", { name: "Selected paper" });
+  expect(
+    within(reader).getByRole("heading", { name: "Stereo study" }),
+  ).toBeTruthy();
+  cleanup();
+
+  mount("/#stream=venues&week=2026-11-10&paper=2611.00001");
+  await screen.findByRole("heading", { name: "Stereo study" });
+});

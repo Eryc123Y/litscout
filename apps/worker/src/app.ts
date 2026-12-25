@@ -30,6 +30,10 @@ import { writeBudget } from "./write-budget";
 import { knownApiError } from "./api-errors";
 import { setSecurityHeaders } from "./security-headers";
 import { stageCronListing } from "./cron-trial";
+import {
+  legacyRedirectsMiddleware,
+  legacyRootJsonTarget,
+} from "./legacy-redirects";
 export const app = new Hono<WorkerBindings>();
 app.use(
   "*",
@@ -62,6 +66,7 @@ app.use("/api/v1/*", requireSameOriginJson);
 app.use("/api/v1/*", requestSize);
 app.use("/api/v1/*", limitLibraryWrites);
 app.use("/api/v1/*", writeBudget);
+app.use("*", legacyRedirectsMiddleware);
 app.use("/app/*", privateAuth);
 app.get("/health", async (c) => {
   const state = await health(c.env);
@@ -157,43 +162,9 @@ async function page(request: Request, env: AppEnv) {
         { headers: { "content-type": "text/html;charset=utf-8" } },
       );
 }
-// Pages of the old LitScout Daily site (H0). Its hash links (#day=...)
-// reach "/" and the web app maps them.
-app.get("/index.html", (c) => c.redirect(`/${new URL(c.req.url).search}`, 301));
-// 302: the target may change once Trends has a public page.
-app.get("/statistic.html", (c) => c.redirect("/app/trends", 302));
-const legacyJsonKeys = ["json", "category", "keywords", "author"];
-/**
- * The old JSON mode for scripts (?json=<category>&keywords=a,b&author=x)
- * printed the newest day's papers. Its target is the newest public day with
- * papers as JSON, searched for the first keyword of three or more
- * characters; the API has no category or author filter.
- */
-async function legacyJsonTarget(
-  db: D1Database | undefined,
-  query: URLSearchParams,
-) {
-  const newest = db
-    ? await db
-        .prepare(
-          "SELECT day FROM feed_days WHERE status NOT IN ('pending','empty') ORDER BY day DESC LIMIT 1",
-        )
-        .first<string>("day")
-    : null;
-  if (!newest) return "/api/v1/public/days";
-  const keyword = (query.get("keywords") ?? "")
-    .split(",")
-    .map((k) => k.trim())
-    .find((k) => Array.from(k).length >= 3);
-  return `/api/v1/public/days/${newest}${keyword ? `?${new URLSearchParams({ q: keyword })}` : ""}`;
-}
 app.get("/", async (c) => {
-  const query = new URL(c.req.url).searchParams;
-  // A private instance has no public JSON to send old scripts to.
-  return c.env.PUBLIC_FEED === "true" &&
-    legacyJsonKeys.some((key) => query.has(key))
-    ? c.redirect(await legacyJsonTarget(c.env.DB, query), 302)
-    : page(c.req.raw, c.env);
+  const jsonTarget = await legacyRootJsonTarget(c);
+  return jsonTarget ? c.redirect(jsonTarget, 302) : page(c.req.raw, c.env);
 });
 app.get("/app/*", (c) =>
   page(new Request(new URL("/", c.req.url), c.req.raw), c.env),
@@ -202,7 +173,13 @@ app.get("/public/*", (c) =>
   c.env.ASSETS
     ? assetResponse(
         new Request(
-          new URL(c.req.path.includes(".") ? c.req.path : "/", c.req.url),
+          new URL(
+            !c.req.path.startsWith("/public/papers/") &&
+              c.req.path.includes(".")
+              ? c.req.path
+              : "/",
+            c.req.url,
+          ),
           c.req.raw,
         ),
         c.env.ASSETS,

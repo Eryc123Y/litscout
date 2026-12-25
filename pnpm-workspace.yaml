@@ -7,6 +7,8 @@ overrides:
   cross-spawn: 7.1.2
   # ws <8.23.0 (high, pong DoS): miniflare pins 8.21.0 exactly.
   ws: 8.23.1
+  # parse5 <8.1.1 (high, surrogate-pair DoS GHSA-wp8c-jm64-5g84) via cheerio 1.2.0 and jsdom.
+  parse5: 8.1.1
 allowBuilds:
   better-sqlite3: true
   esbuild: true
@@ -19,6 +21,12 @@ auditConfig:
     # the bundled Worker contains no picomatch and no untrusted glob patterns are ever matched.
     # Remove this entry as soon as a fixed picomatch is published; re-check by 2026-12-01.
     - GHSA-fc5q-39xc-vjpf
+    # domutils <=4.0.2 DoS in removeSubsets/getFeed (GHSA-42h4-gpjh-8xhf, GHSA-67qx-9g9r-35qr).
+    # Fixed in domutils >=4.1.0, which breaks cheerio 1.2.0 > cheerio-select 2.1.0 > css-select 5.2.2
+    # (no compatible cheerio release yet as of 2026-12-25). Reached only in CLI crawling of bounded
+    # arXiv/publisher pages, never in the Worker or on user input; remove once cheerio upgrades.
+    - GHSA-42h4-gpjh-8xhf
+    - GHSA-67qx-9g9r-35qr
 minimumReleaseAgeExclude:
   - "@cloudflare/build-output-utils@1.0.2"
   - "@cloudflare/config@1.1.1"

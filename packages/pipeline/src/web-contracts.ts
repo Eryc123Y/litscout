@@ -75,6 +75,8 @@ export const instanceSchema = z.object({
   keywordOnly: z.boolean().optional(),
   /** Venues the owner marks as top in the watchlist, for the Top filter. */
   topVenues: z.array(z.string().max(300)).max(500).optional(),
+  /** False disables client-side legacy `#day=...` hash redirection. */
+  legacyRedirects: z.boolean().optional(),
 });
 /** Why a paper is in the day's triage queue, strongest reason first. */
 export const triageReason = z.enum(["radar", "pick", "code"]);

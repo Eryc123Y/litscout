@@ -14,6 +14,11 @@ export function webVars(config: LitScoutConfig, topVenues: string[] = []) {
     }),
     STORAGE_CONFIG: JSON.stringify(config.storage),
     PUBLIC_FEED: String(config.instance.publicFeed),
+    ...(config.instance.webUrl ? { WEB_URL: config.instance.webUrl } : {}),
+    ...(config.instance.redirectHosts.length
+      ? { REDIRECT_HOSTS: config.instance.redirectHosts.join(",") }
+      : {}),
+    ...(!config.instance.legacyRedirects ? { LEGACY_REDIRECTS: "false" } : {}),
     HEALTH_ON_TIME_BY: config.schedule.onTimeBy,
     INSTANCE_CONFIG: JSON.stringify({
       name: config.instance.name,
@@ -22,6 +27,7 @@ export function webVars(config: LitScoutConfig, topVenues: string[] = []) {
       topics: config.topics.map((t) => t.name),
       ...(config.agent.mode === "none" ? { keywordOnly: true } : {}),
       ...(topVenues.length ? { topVenues } : {}),
+      ...(!config.instance.legacyRedirects ? { legacyRedirects: false } : {}),
     }),
   };
 }

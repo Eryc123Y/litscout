@@ -7,6 +7,8 @@ export default defineConfig({
     // publicUrl: "https://worker.example.workers.dev",
     // Set this to the Access-protected browser origin after adding a custom domain.
     // webUrl: "https://reader.example.com",
+    // Optional retired browser hostnames that 301-redirect to webUrl.
+    // redirectHosts: ["old-reader.example.com"],
     timezone: "UTC", // Set your IANA time zone for the date and cutoff.
     language: "en", // Use "en" or "zh" for summaries and digests.
     // Opt in explicitly to publish paper feeds and topic names.
