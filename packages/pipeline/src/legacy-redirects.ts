@@ -78,6 +78,8 @@ const PREFIXED_SCHEME =
   /^(arxiv|doi|openreview|openalex|s2|acl|pmlr|jmlr|pmid|dblp|url):(.*)$/i;
 const BARE_ARXIV =
   /^(?:\d{4}\.\d{1,5}|[a-z-]+(?:\.[a-z]{2})?\/\d{7})(?:v\d+)?$/i;
+const BARE_ARXIV_URL =
+  /^https?:\/\/(?:www\.)?arxiv\.org\/(?:abs|pdf)\/((?:\d{4}\.\d{1,5}|[a-z-]+(?:\.[a-z]{2})?\/\d{7})(?:v\d+)?)(?:\.pdf)?(?:[?#].*)?$/i;
 const BARE_DOI_CANDIDATE = /^(?:https?:\/\/(?:dx\.)?doi\.org\/|10\.\d{4,9}\/)/i;
 const LEGACY_PROJECT_PATH = /^\/daily-arxiv-ai-enhanced(?:\/(.*))?$/i;
 
@@ -133,6 +135,9 @@ export function normalizeLegacyPaperId(
     const doi = normalizeDoi(trimmed);
     return doi ? `doi:${doi}` : null;
   }
+
+  const arxivUrl = BARE_ARXIV_URL.exec(trimmed);
+  if (arxivUrl) return stripArxivVersion(arxivUrl[1]!);
 
   if (BARE_ARXIV.test(trimmed)) return stripArxivVersion(trimmed);
 
@@ -200,7 +205,7 @@ export function resolveLegacyHash(
   // `stream=venues&week=W&paper=ID`; route those directly to the full paper
   // record so the selected paper is preserved, and otherwise open the Days
   // archive from the end of that ISO week.
-  if (params.get("stream") === "venues") {
+  if (params.get("stream")?.trim().toLowerCase() === "venues") {
     if (paper) return `${prefix}/papers/${encodeURIComponent(paper)}`;
     const week = daySchema.safeParse(params.get("week"));
     return week.success
@@ -209,7 +214,8 @@ export function resolveLegacyHash(
   }
 
   // 2. Daily arXiv stream (`#day=D`, `#day=D&from=F`, or filter-only hashes).
-  const rawDay = params.has("day") ? params.get("day") : params.get("from");
+  const rawDay =
+    params.get("day")?.trim() || params.get("from")?.trim() || null;
   const parsedDay = daySchema.safeParse(rawDay);
   const daySegment = parsedDay.success ? `days/${parsedDay.data}` : "today";
 
@@ -286,7 +292,7 @@ export function resolveLegacyPathRedirect(
   ) {
     const canonical = new URL(webOrigin);
     if (canonical.origin !== url.origin) {
-      const safePath = "/" + url.pathname.replace(/^\/+/, "");
+      const safePath = "/" + url.pathname.replace(/^[/\\]+/, "");
       const target = new URL(safePath + url.search, canonical.origin);
       if (target.origin === canonical.origin)
         return { status: 301, location: target.href };
@@ -307,7 +313,7 @@ export function resolveLegacyPathRedirect(
   // with safe fallback to `/` for unknown trailing slugs.
   const projectMatch = LEGACY_PROJECT_PATH.exec(path);
   if (projectMatch) {
-    const sub = (projectMatch[1] ?? "").replace(/\/+$/, "");
+    const sub = (projectMatch[1] ?? "").replace(/^\/+|\/+$/g, "");
     if (!sub || /^index(?:\.html)?$/i.test(sub))
       return { status: 301, location: `/${url.search}` };
     if (/^statistic(?:\.html)?$/i.test(sub))

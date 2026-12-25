@@ -1,3 +1,12 @@
+/**
+ * Diagnostics for `litscout doctor` across Cloudflare and own-server runtimes.
+ *
+ * Offline checks verify local Node, config, Cloudflare CLI login, Worker health,
+ * scheduler token scopes, Access config shape, agent preflight, and vault paths.
+ * Live onboarding probes (OAuth discovery, Cloudflare Access boundaries, and
+ * embedding provider/deployment alignment) run only under `--live` via
+ * `./doctor-onboarding`.
+ */
 import { databaseLimitBytes, retentionReport } from "./prune-command";
 import path from "node:path";
 import { access, lstat } from "node:fs/promises";
@@ -20,6 +29,11 @@ import { databaseUsage, reconcileBudget } from "./budget-reconcile";
 import { apiHost, liveApiCheck } from "./agent-api";
 import { legacyStatus } from "./legacy-command";
 import { notUsed, serverChecks, workerRuntime } from "./doctor-server";
+import {
+  checkEmbeddingsDoctor,
+  probeAccessOnboarding,
+  probeOAuthOnboarding,
+} from "./doctor-onboarding";
 import { isAuthenticated } from "./d1-runtime";
 
 const healthSchema = z.object({
@@ -224,11 +238,17 @@ function accessCheck(config: LitScoutConfig, trial: boolean) {
     !!distinct &&
     !!httpsBrowserOrigin(webUrl) &&
     !!httpsBrowserOrigin(publicUrl);
+  let hint =
+    "Set instance.webUrl to the separate HTTPS Access browser hostname and copy access.teamDomain and access.aud from the private Access app.";
+  if (webUrl && publicUrl && !distinct) {
+    hint =
+      "Use separate HTTPS hostnames for instance.webUrl (browser with Cloudflare Access) and instance.publicUrl (CLI and MCP OAuth without Access).";
+  } else if (teamDomain && !/\.cloudflareaccess\.com$/i.test(teamDomain)) {
+    hint =
+      "Set access.teamDomain to your Cloudflare Zero Trust hostname ending in .cloudflareaccess.com (without https://).";
+  }
   return {
-    ...check(
-      configured,
-      "Set instance.webUrl to the separate HTTPS Access browser hostname and copy access.teamDomain and access.aud from the private Access app.",
-    ),
+    ...check(configured, hint),
     configured,
   };
 }
@@ -369,6 +389,7 @@ export async function doctorCommand(
       readOnly ||
       (config.agent.mode === "client" && checks.vaultRoot.configured),
   );
+  const access = accessCheck(config, where.trial);
   const [
     cf,
     worker,
@@ -378,6 +399,9 @@ export async function doctorCommand(
     reconciliation,
     tokens,
     legacy,
+    oauth,
+    accessLive,
+    embeddings,
   ] = await Promise.all([
     cfStatus,
     workerChecks(
@@ -393,6 +417,11 @@ export async function doctorCommand(
     reconciliationRequest,
     tokenRequest,
     legacyStatus(deps, config.legacy, endpoint, path.dirname(configPath)),
+    live && endpoint ? probeOAuthOnboarding(deps, endpoint) : null,
+    live && !where.trial && access.configured
+      ? probeAccessOnboarding(deps, config)
+      : null,
+    checkEmbeddingsDoctor(deps, config, where.runtime, live),
   ]);
   const server = onServer
     ? serverChecks(where.server, undefined, where.trial)
@@ -409,10 +438,13 @@ export async function doctorCommand(
     },
     ...cf,
     ...worker.checks,
-    access: accessCheck(config, where.trial),
+    access,
+    ...(accessLive && { accessLive }),
+    ...(oauth && { oauth }),
     agents,
     ...vault.checks,
     legacy,
+    ...(embeddings && { embeddings: embeddings.check }),
     ...(server && { storage: server.storage }),
   };
   const retention =
@@ -427,6 +459,7 @@ export async function doctorCommand(
     ...worker.warnings,
     ...vault.warnings,
     ...profileWarnings(config.profile),
+    ...(embeddings?.warnings ?? []),
     ...(server?.warnings ?? []),
   ];
   if (

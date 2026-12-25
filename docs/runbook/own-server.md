@@ -74,11 +74,22 @@ for a pending migration and stopped; it now skips hidden files). Then, as
 cd ~/litscout/releases/STAMP
 npm_config_cache=~/tmp/npm-cache npm install --omit=dev --no-audit --no-fund
 rm -rf ~/tmp/npm-cache
+# Optional: remove unused @napi-rs/canvas (pdfjs-dist rendering) and sharp
+# (miniflare IMAGES binding) native packages (~45-63 MB). Do NOT pass
+# --omit=optional to npm install because workerd loads its binary that way.
+node scripts/prune-optional-deps.mjs --dry-run
+node scripts/prune-optional-deps.mjs
 ln -sfn ~/litscout/releases/STAMP ~/litscout/current
 ```
 
 A throwaway npm cache keeps the install from adding about 600 MB to
-`~/.npm`. Run these steps from `litscout`'s home: through `sudo -u litscout` from
+`~/.npm`. `bundle.mjs` pins only packages actually imported by `dist/index.js`
+and `dist/server.js` (excluding Worker-only bundles such as `drizzle-orm`,
+~16 MB). After `npm install`, `scripts/prune-optional-deps.mjs` optionally
+removes `@napi-rs/canvas*` (only used for PDF canvas rendering; LitScout only
+extracts text) and `sharp` / `@img/sharp*` (only lazily imported by Miniflare
+when a Worker configures Cloudflare's `IMAGES` binding) while preserving
+`workerd` and `@cloudflare/workerd-*`. Run these steps from `litscout`'s home: through `sudo -u litscout` from
 another account, `cd ~` first (`sudo -u litscout -H bash -c 'cd ~ && …'`),
 because workerd opens its working directory and stops with `Permission
 denied` in another user's home. In a script, start `litscout-server` again

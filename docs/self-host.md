@@ -120,6 +120,28 @@ overrides LitScout's 80,000-write cap. Cloudflare's own quota still applies.
    MCP OAuth. The next config edit and redeploy connect the Worker to the
    private app's AUD.
 
+### Clean-machine verification checklist
+
+After completing steps 6 and 7 on a fresh Cloudflare account, verify the live
+Access and OAuth boundaries from a clean machine:
+
+1. Run `litscout doctor --live --config "$CONFIG"` as the scheduler user. Confirm
+   `access`, `accessLive`, and `oauth` all pass:
+   - `accessLive` checks that `https://YOUR-TEAM.cloudflareaccess.com/cdn-cgi/access/certs`
+     returns signing keys, `GET https://HOST/api/v1/instance` returns HTTP 200
+     JSON (proving the public Bypass app is active), and unauthenticated
+     `GET https://HOST/app/` and `GET https://HOST/api/v1/feed/days` are
+     redirected to Cloudflare Access (never HTTP 200, 401, or 503).
+   - `oauth` checks that `/.well-known/oauth-protected-resource/mcp`,
+     `/.well-known/oauth-authorization-server`, and unauthenticated
+     `GET /mcp` (HTTP 401 Bearer challenge) answer directly on
+     `instance.publicUrl` without being intercepted by an Access redirect.
+2. Open `https://HOST/app/` in a private browser window. Confirm Cloudflare
+   Access prompts for your allowed email and one-time PIN, then loads the
+   private reader cleanly with no 401 loop.
+3. Open `https://HOST/api/v1/instance` in a private browser window before
+   signing in and confirm it returns JSON without an Access login redirect.
+
 ## 6. Create the scheduler token
 
 Use `read,ingest,vault` if the scheduler runs `sync`, as shown below.
@@ -305,9 +327,12 @@ Set the URL to the HTTPS endpoint on your Worker origin. Use the same
 export LITSCOUT_MCP_URL='https://WORKER.workers.dev/mcp'
 ```
 
-For OAuth, run the following once per connector. Enter the one-time code on
-LitScout's consent page and approve the requested access. The code expires
-after ten minutes. See [scope choices](#pairing-mcp-clients-for-library-writes).
+For OAuth, verify discovery first with `litscout doctor --live --config "$CONFIG"`
+(confirming the `oauth` check passes and no Access policy intercepts the
+`workers.dev` origin), then run the following once per connector. Enter the
+one-time code on LitScout's consent page and approve the requested access. The
+code expires after ten minutes. See
+[scope choices](#pairing-mcp-clients-for-library-writes).
 
 ```sh
 litscout pair
@@ -448,16 +473,20 @@ tools below. The setting defaults off.
 
 ```sh
 litscout doctor --config "$CONFIG"
+litscout doctor --live --config "$CONFIG"
 litscout doctor --config "$CONFIG" --json
 ```
 
 Run it as the scheduler's user. Review the fix hint on each failed check. It
 checks the config, Node, `cf` login, Worker reachability and schema,
-bindings, Access settings, scheduler token scopes, configured agent clients
-and the vault directory. Use the authenticated health check through doctor
-to see the expected and installed D1 schema versions. `doctor` checks the
-local Access configuration. Verify the login policy itself in a private
-browser window on the custom domain.
+bindings, Access settings, scheduler token scopes, configured agent clients,
+opt-in embedding config (when enabled), and the vault directory. Use the
+authenticated health check through doctor to see the expected and installed D1
+schema versions. Pass `--live` to also probe live OAuth discovery and `/mcp`
+challenge on `instance.publicUrl`, live Cloudflare Access JWKS and route
+boundaries on `instance.webUrl` (`accessLive`), and live embedding health when
+`embeddings.enabled` is true. Still verify the one-time PIN sign-in flow itself
+in a private browser window on the custom domain.
 
 - **Access loops or private API requests return 401.** Check that the Allow
   app covers both private paths and that the Worker was redeployed with its
