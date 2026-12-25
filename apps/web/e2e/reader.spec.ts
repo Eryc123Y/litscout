@@ -72,6 +72,32 @@ test("legacy deep link redirects with selected topic and identifier", async ({
   await expect(
     page.getByRole("heading", { name: /Beyond the Black Patch/ }),
   ).toBeVisible();
+
+  // HTTP /index.html 301 preserves the hash, drops pseudo-topic `all`, and folds DOI case.
+  await page.goto(
+    "/index.html#day=2026-11-17&topic=all&paper=DOI%3A10.1109%2FTVCG.2026.3747406",
+  );
+  await expect(page).toHaveURL(
+    /\/public\/days\/2026-11-17\?paper=doi%3A10\.1109%2Ftvcg\.2026\.3747406$/,
+  );
+  await expect(
+    page.getByRole("heading", { name: /Beyond the Black Patch/ }),
+  ).toBeVisible();
+
+  // Weekly venue-paper hash link opens the full paper route and survives a server reload.
+  await page.goto(
+    "/#stream=venues&week=2026-11-12&paper=DOI%3A10.1109%2FTVCG.2026.3747406",
+  );
+  await expect(page).toHaveURL(
+    /\/public\/papers\/doi%3A10\.1109%2Ftvcg\.2026\.3747406$/,
+  );
+  await expect(
+    page.getByRole("heading", { name: /Beyond the Black Patch/ }),
+  ).toBeVisible();
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: /Beyond the Black Patch/ }),
+  ).toBeVisible();
 });
 test("public feed never fetches or renders private fields", async ({
   page,

@@ -26,11 +26,22 @@ const defaultDisplay = {
   topVenues: [] as string[],
 };
 let cached:
-  { raw: string; publicFeed: boolean; info: InstanceInfo } | undefined;
+  | {
+      raw: string;
+      publicFeed: boolean;
+      legacyOff: boolean;
+      info: InstanceInfo;
+    }
+  | undefined;
 export function instanceInfo(env: AppEnv): InstanceInfo {
   const raw = env.INSTANCE_CONFIG ?? "{}",
-    publicFeed = env.PUBLIC_FEED === "true";
-  if (cached?.raw === raw && cached.publicFeed === publicFeed)
+    publicFeed = env.PUBLIC_FEED === "true",
+    legacyOff = env.LEGACY_REDIRECTS === "false";
+  if (
+    cached?.raw === raw &&
+    cached.publicFeed === publicFeed &&
+    cached.legacyOff === legacyOff
+  )
     return cached.info;
   let config: unknown = {};
   try {
@@ -39,8 +50,12 @@ export function instanceInfo(env: AppEnv): InstanceInfo {
     /* Optional display config fails closed. */
   }
   const parsed = displaySchema.safeParse(config),
-    info = { ...(parsed.success ? parsed.data : defaultDisplay), publicFeed };
-  cached = { raw, publicFeed, info };
+    info = {
+      ...(parsed.success ? parsed.data : defaultDisplay),
+      publicFeed,
+      ...(legacyOff ? { legacyRedirects: false } : {}),
+    };
+  cached = { raw, publicFeed, legacyOff, info };
   return info;
 }
 const publicUnread = z.never();

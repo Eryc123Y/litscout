@@ -1,66 +1,11 @@
 import type { ListPaper } from "@litscout/pipeline/read-contracts";
 import { behindDays, type DayLike } from "@litscout/pipeline/day-gaps";
 import type { WebPaper } from "@litscout/pipeline/web-contracts";
-import { daySchema } from "@litscout/pipeline/contracts/index";
-/** The old site's hash keys (LitScout Daily, js/app.js writeHash). */
-const legacyKeys = [
-  "day",
-  "from",
-  "topic",
-  "paper",
-  "venue",
-  "type",
-  "area",
-  "code",
-  "free",
-  "stream",
-  "week",
-];
-/** Its venue type filter as the new reader's kind and top-venue filters. */
-const legacyTypes: Record<string, Record<string, string>> = {
-  arxiv: { kind: "preprint" },
-  conference: { kind: "conference", top: "true" },
-  journal: { kind: "journal", top: "true" },
-};
-/**
- * The new page for a link of the old LitScout Daily site, or null when the
- * hash is not one. A topic the instance no longer has is left out
- * rather than shown as an empty filter.
- */
-export function legacyRoute(
-  hash: string,
-  isPublic: boolean,
-  topics?: readonly string[],
-) {
-  const p = new URLSearchParams(hash.replace(/^#/, ""));
-  if (!legacyKeys.some((k) => p.has(k))) return null;
-  const prefix = isPublic ? "/public" : "/app";
-  if (p.get("stream") === "venues") {
-    // The new reader has no week view: the day list from that week's end.
-    const week = daySchema.safeParse(p.get("week"));
-    return week.success
-      ? `${prefix}/days?before=${shiftIsoDay(week.data, 7)}`
-      : `${prefix}/days`;
-  }
-  const day = daySchema.safeParse(p.get("day"));
-  const query = new URLSearchParams();
-  const topic = p.get("topic");
-  // An empty list says nothing about the instance's topics: keep the topic.
-  if (topic && (!topics?.length || topics.includes(topic)))
-    query.set("topic", topic);
-  if (p.get("paper")) query.set("paper", p.get("paper")!);
-  if (p.get("venue")) query.set("venue", p.get("venue")!);
-  for (const [key, value] of Object.entries(
-    legacyTypes[p.get("type") ?? ""] ?? {},
-  ))
-    query.set(key, value);
-  return `${prefix}/${day.success ? `days/${day.data}` : "today"}${query.size ? `?${query}` : ""}`;
-}
-function shiftIsoDay(day: string, days: number) {
-  const date = new Date(`${day}T00:00:00Z`);
-  date.setUTCDate(date.getUTCDate() + days);
-  return date.toISOString().slice(0, 10);
-}
+import { normalizeLegacyPaperId } from "@litscout/pipeline/legacy-redirects";
+export {
+  normalizeLegacyPaperId,
+  resolveLegacyHash as legacyRoute,
+} from "@litscout/pipeline/legacy-redirects";
 export type Filters = {
   q?: string;
   topic?: string;
@@ -153,9 +98,17 @@ export function matchesPaper(
   p: Pick<WebPaper, "paperId" | "identifiers">,
   id: string,
 ) {
+  const normalized = normalizeLegacyPaperId(id) ?? id;
   return (
     p.paperId === id ||
-    p.identifiers.some((i) => i.value === id || `${i.scheme}:${i.value}` === id)
+    p.paperId === normalized ||
+    p.identifiers.some(
+      (i) =>
+        i.value === id ||
+        i.value === normalized ||
+        `${i.scheme}:${i.value}` === id ||
+        `${i.scheme}:${i.value}` === normalized,
+    )
   );
 }
 export function safeUrl(url: string | undefined) {

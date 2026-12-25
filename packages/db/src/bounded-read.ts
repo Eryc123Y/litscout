@@ -1,6 +1,7 @@
 import { compactIdentifiers, compactPaperId } from "./compact-paper";
 import { z } from "zod";
 import { readDerivedArxivLinks } from "@litscout/pipeline/legacy-links";
+import { normalizeLegacyPaperId } from "@litscout/pipeline/legacy-redirects";
 import {
   feedQuerySchema,
   todoQuerySchema,
@@ -499,7 +500,8 @@ function fullRecord(r: Row, isPublic = false): FeedItem {
       : {}),
   };
 }
-async function resolvePaperId(db: IngestDatabase, id: string) {
+async function resolvePaperId(db: IngestDatabase, rawId: string) {
+  const id = normalizeLegacyPaperId(rawId) ?? rawId;
   if (id.startsWith("pap_")) return id;
   const prefixed =
     /^(arxiv|doi|openreview|openalex|s2|acl|pmlr|jmlr|pmid|dblp|url):(.+)$/.exec(

@@ -61,15 +61,17 @@ function AppContent() {
   useDocumentTitle();
   useEffect(() => {
     if (instance.data) {
-      const target = legacyRoute(
-        location.hash,
-        instance.data.publicFeed,
-        instance.data.topics,
-      );
-      if (target) navigate(target, { replace: true });
+      if (instance.data.legacyRedirects !== false) {
+        const target = legacyRoute(
+          location.hash,
+          isPublic && instance.data.publicFeed,
+          instance.data.topics,
+        );
+        if (target) navigate(target, { replace: true });
+      }
       document.documentElement.lang = instance.data.language;
     }
-  }, [instance.data, location.hash, navigate]);
+  }, [instance.data, isPublic, location.hash, navigate]);
   if (instance.isPending || instance.isError)
     return (
       <>

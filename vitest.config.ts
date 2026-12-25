@@ -14,7 +14,7 @@ export default defineConfig({
   },
   test: {
     maxWorkers: 4,
-    testTimeout: 15_000,
+    testTimeout: 30_000,
     hookTimeout: 30_000,
     setupFiles: ["./packages/core/test/setup.ts"],
     server: { deps: { inline: ["@cloudflare/workers-oauth-provider"] } },

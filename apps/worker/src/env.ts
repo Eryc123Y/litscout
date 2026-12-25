@@ -20,6 +20,12 @@ export interface AppEnv {
   /** "off" skips the export cooldown, and only together with LOCAL_DEV. */
   readonly BACKUP_COOLDOWN?: string;
   readonly PUBLIC_FEED?: string;
+  /** Canonical HTTPS browser origin (`instance.webUrl`) for host redirects. */
+  readonly WEB_URL?: string;
+  /** Comma-separated retired browser hostnames (`instance.redirectHosts`). */
+  readonly REDIRECT_HOSTS?: string;
+  /** `"false"` disables legacy Daily arXiv route redirects. */
+  readonly LEGACY_REDIRECTS?: string;
   readonly CRON_CRAWL_TRIAL?: string;
   readonly CRON_CRAWL_STAGE?: KVNamespace;
   readonly STORAGE_CONFIG?: string;

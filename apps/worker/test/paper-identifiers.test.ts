@@ -23,8 +23,23 @@ it("resolves encoded qualified and bare identifiers through the real Worker entr
       .bind(scheme, value)
       .first<{ paper_id: string }>();
     expect(stored).not.toBeNull();
+    const variants =
+      scheme === "doi"
+        ? [
+            stored!.paper_id,
+            value,
+            `${scheme}:${value}`,
+            `DOI:${value.toUpperCase()}`,
+          ]
+        : [
+            stored!.paper_id,
+            value,
+            `${scheme}:${value}`,
+            `${value}v2`,
+            `arXiv:${value}v1`,
+          ];
     for (const prefix of ["/papers", "/public/papers"]) {
-      for (const id of [stored!.paper_id, value, `${scheme}:${value}`]) {
+      for (const id of variants) {
         for (const query of ["", `?day=${day}&source=${source}`]) {
           const response = await runtime.dispatchFetch(
             `http://local/api/v1${prefix}/${encodeURIComponent(id)}${query}`,
@@ -51,7 +66,12 @@ it("resolves encoded qualified and bare identifiers through the real Worker entr
 });
 
 it("allows an encoded slash only inside the exact paper-id path segment", () => {
-  for (const prefix of ["/api/v1/papers/", "/api/v1/public/papers/"]) {
+  for (const prefix of [
+    "/api/v1/papers/",
+    "/api/v1/public/papers/",
+    "/app/papers/",
+    "/public/papers/",
+  ]) {
     const url = `https://worker.example${prefix}${encodeURIComponent(`doi:${doi}`)}?day=${day}&source=journal`;
     expect(normaliseUrl(url)).toBe(url);
   }
